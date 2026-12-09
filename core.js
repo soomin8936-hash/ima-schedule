@@ -1,0 +1,961 @@
+/* 커피앳웍스 이마빌딩점 스케줄 — 계산/검증/엑셀 로직 (UI와 분리) */
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory();
+  else root.ImaCore = factory();
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  /* ---------------- 날짜 ---------------- */
+  var DOW = ['일', '월', '화', '수', '목', '금', '토'];
+
+  function pad(n) { return n < 10 ? '0' + n : '' + n; }
+  function ymd(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
+  function parseYmd(s) { var p = String(s).split('-'); return new Date(+p[0], +p[1] - 1, +p[2]); }
+  function addDays(s, n) { var d = parseYmd(s); d.setDate(d.getDate() + n); return ymd(d); }
+  function dowOf(s) { return parseYmd(s).getDay(); }
+  function dowName(s) { return DOW[dowOf(s)]; }
+  function isWeekend(s) { var w = dowOf(s); return w === 0 || w === 6; }
+  function weekStartOf(s) { return addDays(s, -((dowOf(s) + 6) % 7)); }
+  function weekDates(start) { var o = [], i; for (i = 0; i < 7; i++) o.push(addDays(start, i)); return o; }
+  function monthDay(s) { var d = parseYmd(s); return (d.getMonth() + 1) + '/' + d.getDate(); }
+  function monthDayLong(s) { var d = parseYmd(s); return (d.getMonth() + 1) + '월 ' + d.getDate() + '일'; }
+  function fullLabel(s) { var d = parseYmd(s); return d.getFullYear() + '.' + pad(d.getMonth() + 1) + '.' + pad(d.getDate()); }
+
+  function payPeriodFor(s, startDay) {
+    startDay = startDay || 16;
+    var d = parseYmd(s), y = d.getFullYear(), m = d.getMonth(), day = d.getDate(), sy = y, sm = m;
+    if (day < startDay) { sm = m - 1; if (sm < 0) { sm = 11; sy = y - 1; } }
+    var st = new Date(sy, sm, startDay);
+    var en = new Date(sy, sm + 1, startDay - 1);
+    return { start: ymd(st), end: ymd(en) };
+  }
+
+  function datesBetween(a, b) {
+    var out = [], cur = a, g = 0;
+    while (cur <= b && g < 400) { out.push(cur); cur = addDays(cur, 1); g++; }
+    return out;
+  }
+
+  /* 급여기간을 월~일 주 단위로 나눔 (양끝은 기간에 맞춰 자름) */
+  function weeksOf(start, end) {
+    var out = [], cur = weekStartOf(start), g = 0;
+    while (cur <= end && g < 12) {
+      var wEnd = addDays(cur, 6);
+      var a = cur < start ? start : cur;
+      var b = wEnd > end ? end : wEnd;
+      if (a <= b) out.push({ start: a, end: b, dates: datesBetween(a, b) });
+      cur = addDays(cur, 7); g++;
+    }
+    return out;
+  }
+
+  /* ---------------- 근무 코드 ---------------- */
+  /* 숫자 하나 = 그 시각 출근, 총 9시간 체류 / 휴게 1시간 → 실근로 8시간
+     (마감 근무는 점포 정리 30분이 붙어 9시간 30분 체류 → 휴게 1시간 = 실근로 8시간 30분) */
+  var DEFAULT_STAY = 540;
+
+  function toMin(t) {
+    if (t == null) return 0;
+    if (typeof t === 'number') return Math.round(t * 60);
+    var m = String(t).trim().match(/^(\d{1,2})(?::(\d{2}))?$/);
+    return m ? (+m[1]) * 60 + (+(m[2] || 0)) : 0;
+  }
+  function fmtHM(min) {
+    min = ((min % 1440) + 1440) % 1440;
+    return pad(Math.floor(min / 60)) + ':' + pad(min % 60);
+  }
+  function hmShort(min) {
+    min = ((min % 1440) + 1440) % 1440;
+    var h = Math.floor(min / 60), m = min % 60;
+    return m ? h + ':' + pad(m) : '' + h;
+  }
+  function codeFromTimes(sMin, eMin) { return hmShort(sMin) + '~' + hmShort(eMin); }
+
+  function workFrom(s, e, raw) {
+    var stay = e - s;
+    /* 근로기준법: 4시간 이상 30분, 8시간 넘는 장시간(9시간 체류)은 1시간 휴게 */
+    var br = stay >= 540 ? 60 : (stay >= 240 ? 30 : 0);
+    return { type: 'work', start: s, end: e, breakMin: br, stay: stay, hours: (stay - br) / 60, raw: raw };
+  }
+
+  /* 마감 후 점포 정리 고정 30분 */
+  var CLEANUP_MIN = 30;
+
+  /* 영업 시작 시각 — 평일 07:00, 주말 08:00 */
+  function openAtOf(settings, date) {
+    var s = settings || {};
+    if (isWeekend(date)) return toMin(s.weekendOpenTime || '08:00');
+    return toMin(s.openTime || '07:00');
+  }
+
+  /* 영업 종료 시각 — 평일 21:00, 주말 17:00 (마감 판정 기준) */
+  function closeAtOf(settings, date) {
+    return closeEndOf(settings, date) - CLEANUP_MIN;
+  }
+
+  /* 마감 근무 퇴근 시각 — 평일 21:30, 주말 17:30 (정리 30분 포함, 근무표 커버리지 종료) */
+  function closeEndOf(settings, date) {
+    var s = settings || {};
+    if (isWeekend(date)) return toMin(s.weekendCloserEnd || '17:30');
+    return toMin(s.closerEnd || '21:30');
+  }
+
+  function parseShift(code) {
+    if (code == null) return null;
+    var raw = String(code).trim();
+    if (!raw) return null;
+    if (raw === '휴무') return { type: 'off', label: '휴무', raw: raw };
+    if (raw === '휴가') return { type: 'vac', label: '휴가', raw: raw };
+    var m = raw.match(/^(\d{1,2})(?::(\d{2}))?\s*[~\-–]\s*(\d{1,2})(?::(\d{2}))?$/);
+    if (m) {
+      var s = (+m[1]) * 60 + (+(m[2] || 0));
+      var e = (+m[3]) * 60 + (+(m[4] || 0));
+      if (e <= s) e += 1440;
+      return workFrom(s, e, raw);
+    }
+    m = raw.match(/^(\d{1,2})(?::(\d{2}))?$/);
+    if (m) {
+      var st = (+m[1]) * 60 + (+(m[2] || 0));
+      return workFrom(st, st + DEFAULT_STAY, raw);
+    }
+    return { type: 'etc', label: raw, raw: raw };
+  }
+
+  /* 오픈 / 미들 / 마감 분류 */
+  function shiftKind(sh, closeEnd, openFrom) {
+    if (!sh) return 'none';
+    if (sh.type !== 'work') return sh.type;
+    var ce = closeEnd == null ? 1290 : closeEnd;
+    var of = openFrom == null ? 420 : openFrom;
+    if (sh.end >= ce) return 'close';
+    if (sh.start <= of + 30) return 'open';
+    return 'mid';
+  }
+
+  var PRESETS = ['5', '6', '7', '8', '10', '12~21:30', '8~17:30', '7~14', '7:30~13:30', '17~21'];
+
+  /* 직접 입력 문자열을 표준 코드로 */
+  function normalizeCode(input) {
+    var raw = String(input == null ? '' : input).trim();
+    if (!raw) return '';
+    if (raw === '휴무' || raw === '휴가') return raw;
+    var m = raw.match(/^(\d{1,2})(?::(\d{2}))?\s*[~\-–]\s*(\d{1,2})(?::(\d{2}))?$/);
+    if (m) {
+      var s = (+m[1]) * 60 + (+(m[2] || 0));
+      var e = (+m[3]) * 60 + (+(m[4] || 0));
+      if (e <= s) e += 1440;
+      return codeFromTimes(s, e);
+    }
+    m = raw.match(/^(\d{1,2})(?::(\d{2}))?$/);
+    if (m) return hmShort((+m[1]) * 60 + (+(m[2] || 0)));
+    return raw;
+  }
+
+  /* ---------------- 집계 ---------------- */
+  function dayStaff(employees, sched, date) {
+    var sum = 0;
+    employees.forEach(function (e) {
+      var sh = parseShift((sched[e.id] || {})[date]);
+      if (sh && sh.type === 'work') sum += (e.portion || 1);
+    });
+    return Math.round(sum * 100) / 100;
+  }
+
+  function dayHours(employees, sched, date) {
+    var sum = 0;
+    employees.forEach(function (e) {
+      var sh = parseShift((sched[e.id] || {})[date]);
+      if (sh && sh.type === 'work') sum += sh.hours;
+    });
+    return Math.round(sum * 10) / 10;
+  }
+
+  /* 시간대별 바리스타 이상 배정 여부 (30분 단위) */
+  function coverage(employees, sched, date, openMin, closeMin) {
+    var slots = [], gaps = [], gap = null;
+    for (var t = openMin; t < closeMin; t += 30) {
+      var ok = false;
+      for (var i = 0; i < employees.length; i++) {
+        var e = employees[i];
+        if (!e.barista) continue;
+        var sh = parseShift((sched[e.id] || {})[date]);
+        if (sh && sh.type === 'work' && sh.start <= t && sh.end >= t + 30) { ok = true; break; }
+      }
+      slots.push({ t: t, ok: ok });
+      if (!ok) { if (!gap) gap = { from: t, to: t + 30 }; else gap.to = t + 30; }
+      else if (gap) { gaps.push(gap); gap = null; }
+    }
+    if (gap) gaps.push(gap);
+    return { slots: slots, gaps: gaps };
+  }
+
+  function statsFor(employees, sched, dates, settings) {
+    return employees.map(function (e) {
+      var row = { id: e.id, hours: 0, days: 0, open: 0, mid: 0, close: 0, off: 0, vac: 0, weekend: 0, etc: 0, list: [] };
+      dates.forEach(function (d) {
+        var sh = parseShift((sched[e.id] || {})[d]);
+        if (!sh) return;
+        if (sh.type === 'work') {
+          row.hours += sh.hours; row.days++;
+          var k = shiftKind(sh, closeEndOf(settings, d), openAtOf(settings, d)); row[k]++;
+          if (isWeekend(d)) row.weekend++;
+          row.list.push({ date: d, code: sh.raw, kind: k, start: sh.start, end: sh.end, hours: sh.hours });
+        } else if (sh.type === 'off') { row.off++; row.list.push({ date: d, code: '휴무', kind: 'off' }); }
+        else if (sh.type === 'vac') { row.vac++; row.list.push({ date: d, code: '휴가', kind: 'vac' }); }
+        else { row.etc++; row.list.push({ date: d, code: sh.raw, kind: 'etc' }); }
+      });
+      row.hours = Math.round(row.hours * 10) / 10;
+      return row;
+    });
+  }
+
+  /* 기간 내 주별 근로시간 (52시간 판정용) */
+  function weeklyHours(employees, sched, start, end) {
+    var weeks = weeksOf(start, end);
+    return {
+      weeks: weeks,
+      rows: employees.map(function (e) {
+        var per = weeks.map(function (w) {
+          var h = 0;
+          w.dates.forEach(function (d) {
+            var sh = parseShift((sched[e.id] || {})[d]);
+            if (sh && sh.type === 'work') h += sh.hours;
+          });
+          return Math.round(h * 10) / 10;
+        });
+        return {
+          id: e.id, name: e.name, perWeek: per,
+          max: per.length ? Math.max.apply(null, per) : 0,
+          total: Math.round(per.reduce(function (a, b) { return a + b; }, 0) * 10) / 10
+        };
+      })
+    };
+  }
+
+  /* ---------------- 배정 규칙 ---------------- */
+  /* 사용자가 앱에서 직접 추가·수정·삭제하는 직원별 배정 규칙
+     rule = { id, target:{type:'role',role:'점장'} | {type:'emp',empId:'e1'},
+              days:'weekday'|'weekend'|'all', slot:'open'|'mid'|'close',
+              strength:'prefer'|'require', on:true|false } */
+  var RULE_DAYS = { weekday: '평일', weekend: '주말', all: '매일' };
+  var RULE_SLOTS = { open: '오픈', mid: '미들', close: '마감' };
+  var RULE_STRENGTH = { prefer: '가능하면(우선)', require: '고정(반드시)' };
+
+  function defaultRules() {
+    return [{
+      id: 'rule-manager-weekday-open',
+      target: { type: 'role', role: '점장' },
+      days: 'weekday', slot: 'open', strength: 'prefer', on: true
+    }];
+  }
+
+  function ruleOn(r) { return !!r && r.on !== false; }
+
+  function ruleDaysMatch(r, date) {
+    var k = r && r.days;
+    if (k === 'weekday') return !isWeekend(date);
+    if (k === 'weekend') return isWeekend(date);
+    return true;
+  }
+
+  function ruleEmpMatch(r, e) {
+    if (!r || !e) return false;
+    var t = r.target || {};
+    if (t.type === 'emp') return t.empId ? t.empId === e.id : (!!t.name && t.name === e.name);
+    if (t.type === 'role') return !!t.role && e.role === t.role;
+    return false;
+  }
+
+  function ruleMatches(r, e, date, slot) {
+    if (!ruleOn(r)) return false;
+    if (slot && r.slot !== slot) return false;
+    return ruleDaysMatch(r, date) && ruleEmpMatch(r, e);
+  }
+
+  function ruleTargetLabel(r, employees) {
+    var t = (r && r.target) || {};
+    if (t.type === 'emp') {
+      var found = null;
+      (employees || []).forEach(function (e) { if (e.id === t.empId) found = e; });
+      if (found) return found.nick ? found.name + '(' + found.nick + ')' : found.name;
+      return t.name || '직원';
+    }
+    return t.role || '직책';
+  }
+
+  function ruleLabel(r, employees) {
+    if (!r) return '';
+    return [ruleTargetLabel(r, employees), RULE_DAYS[r.days] || '매일',
+      RULE_SLOTS[r.slot] || '오픈', RULE_STRENGTH[r.strength] || RULE_STRENGTH.prefer].join(' · ');
+  }
+
+  /* ---------------- 자동 배정 ---------------- */
+  function mix(a, b) {
+    var o = {}, k;
+    a = a || {}; b = b || {};
+    for (k in a) if (Object.prototype.hasOwnProperty.call(a, k)) o[k] = a[k];
+    for (k in b) if (Object.prototype.hasOwnProperty.call(b, k)) o[k] = b[k];
+    return o;
+  }
+
+  function autoAssign(ctx) {
+    var employees = ctx.employees || [];
+    var dates = ctx.dates || [];
+    var s = ctx.settings || {};
+    var rules = (ctx.rules || []).filter(ruleOn);
+    var maxH = (s.enforce52 === false) ? 999 : (s.maxWeekly || 52);
+    var openMin = toMin(s.openTime || '07:00');
+    var wkOpenMin = toMin(s.weekendOpenTime || '08:00');
+    function openAt(d) { return isWeekend(d) ? wkOpenMin : openMin; }
+    var openerH = s.openerStart == null ? 7 : s.openerStart;
+    var midH = s.midStart == null ? 10 : s.midStart;
+    var closeStart = toMin(s.closerStart || '12:00');
+    var closeEnd = toMin(s.closerEnd || '21:30');
+    var wkCloseEnd = toMin(s.weekendCloserEnd || '17:30');
+    var weekdayNeed = s.weekdayStaff || 3;
+    var weekendNeed = s.weekendStaff || 3;
+    var noClopen = s.noClopen !== false;
+
+    var out = {}, hours = {}, weekendCnt = {}, closeCnt = {}, openCnt = {}, lastClose = {};
+    var pinned = {}, ruleNotes = [];
+
+    employees.forEach(function (e) {
+      out[e.id] = mix({}, (ctx.sched || {})[e.id] || {});
+      hours[e.id] = 0; weekendCnt[e.id] = 0; closeCnt[e.id] = 0; openCnt[e.id] = 0;
+    });
+
+    /* 1) 근무 코드 비우기 — 휴무/휴가 신청은 유지 */
+    dates.forEach(function (d) {
+      employees.forEach(function (e) {
+        var sh = parseShift(out[e.id][d]);
+        if (sh && (sh.type === 'off' || sh.type === 'vac')) return;
+        delete out[e.id][d];
+      });
+    });
+
+    function free(e, d) { return !out[e.id][d]; }
+    function isPinned(e, d) { return !!pinned[e.id + ':' + d]; }
+    function ruleName(e) { return e.nick || e.name; }
+
+    function assign(e, d, code) {
+      out[e.id][d] = code;
+      var sh = parseShift(code);
+      if (sh && sh.type === 'work') {
+        hours[e.id] += sh.hours;
+        if (isWeekend(d)) weekendCnt[e.id]++;
+        var k = shiftKind(sh, closeEndOf(s, d), openAt(d));
+        if (k === 'open') openCnt[e.id]++;
+        if (k === 'close') closeCnt[e.id]++;
+      }
+      return sh;
+    }
+
+    /* 집계를 되돌리며 배정 취소 (규칙이 기존 배정을 덮어쓸 때) */
+    function unassign(e, d) {
+      var sh = parseShift(out[e.id][d]);
+      if (sh && sh.type === 'work') {
+        hours[e.id] -= sh.hours;
+        if (isWeekend(d)) weekendCnt[e.id]--;
+        var k = shiftKind(sh, closeEndOf(s, d), openAt(d));
+        if (k === 'open') openCnt[e.id]--;
+        if (k === 'close') closeCnt[e.id]--;
+      }
+      delete out[e.id][d];
+    }
+
+    /* 시간대별 기본 근무 코드 */
+    function slotCode(slot, d) {
+      if (slot === 'open') return isWeekend(d) ? String(Math.floor(openAt(d) / 60)) : String(openerH);
+      if (slot === 'close') return isWeekend(d) ? codeFromTimes(openAt(d), wkCloseEnd) : codeFromTimes(closeStart, closeEnd);
+      return isWeekend(d) ? codeFromTimes(openAt(d), wkCloseEnd) : String(midH);
+    }
+
+    function ruleOf(e, d, slot, strength) {
+      for (var i = 0; i < rules.length; i++) {
+        var r = rules[i];
+        if (strength && r.strength !== strength) continue;
+        if (ruleMatches(r, e, d, slot)) return r;
+      }
+      return null;
+    }
+
+    /* 2) AR·TM 고정 시간대 반영 */
+    if (s.fixedReflect !== false) {
+      dates.forEach(function (d) {
+        var wd = dowOf(d);
+        employees.forEach(function (e) {
+          if (!e.fixed || !e.fixed.days || e.fixed.days.indexOf(wd) < 0) return;
+          if (!e.fixed.start || !e.fixed.end) return;
+          if (!free(e, d)) return;
+          assign(e, d, codeFromTimes(toMin(e.fixed.start), toMin(e.fixed.end)));
+        });
+      });
+    }
+
+    /* 2-2) 고정(반드시) 규칙 — 휴무·휴가가 아닌 날 최우선 고정 배정 */
+    dates.forEach(function (d) {
+      employees.forEach(function (e) {
+        var cur = parseShift(out[e.id][d]);
+        if (cur && (cur.type === 'off' || cur.type === 'vac')) return;
+        var slots = [];
+        ['open', 'mid', 'close'].forEach(function (sl) { if (ruleOf(e, d, sl, 'require')) slots.push(sl); });
+        if (!slots.length) return;
+        var who = ruleName(e);
+        if (e.fixed && e.fixed.days && e.fixed.days.indexOf(dowOf(d)) >= 0) {
+          ruleNotes.push({ date: d, type: 'rule', msg: dowName(d) + ' ' + monthDay(d) + ' ' + who + ' — 고정 근무 시간이 있어 규칙은 건너뜀' });
+          return;
+        }
+        if (slots.length > 1) {
+          ruleNotes.push({ date: d, type: 'rule', msg: dowName(d) + ' ' + monthDay(d) + ' ' + who + ' — 규칙이 여러 개 겹쳐 ' + RULE_SLOTS[slots[0]] + ' 자리로 배정' });
+        }
+        var slot = slots[0];
+        unassign(e, d);
+        assign(e, d, slotCode(slot, d));
+        pinned[e.id + ':' + d] = slot;
+        if (slot === 'close') lastClose[e.id] = d;
+        if (hours[e.id] > maxH + 0.01) {
+          ruleNotes.push({ date: d, type: 'rule', msg: dowName(d) + ' ' + monthDay(d) + ' ' + who + ' — 고정 규칙 때문에 주 ' + maxH + '시간을 넘을 수 있어요' });
+        }
+      });
+    });
+
+    /* 3) 정규 인력 배정 */
+    dates.forEach(function (d) {
+      var need = isWeekend(d) ? weekendNeed : weekdayNeed;
+      var staffed = employees.filter(function (e) {
+        var sh = parseShift(out[e.id][d]);
+        return sh && sh.type === 'work' && (e.portion || 1) >= 1;
+      });
+      var dayPinned = {};
+      employees.forEach(function (e) { var p = pinned[e.id + ':' + d]; if (p) dayPinned[p] = true; });
+      var pool = employees.filter(function (e) {
+        return (e.portion || 1) >= 1 && free(e, d);
+      }).sort(function (a, b) {
+        return (hours[a.id] - hours[b.id]) || (weekendCnt[a.id] - weekendCnt[b.id]) || (a.id < b.id ? -1 : 1);
+      });
+
+      var picked = [];
+      while (staffed.length + picked.length < need) {
+        var cand = null, idx = -1;
+        for (var i = 0; i < pool.length; i++) {
+          if (hours[pool[i].id] + 8 <= maxH) { cand = pool[i]; idx = i; break; }
+        }
+        if (!cand) break;
+        pool.splice(idx, 1);
+        picked.push(cand);
+      }
+
+      /* 오픈 우선 규칙 — 그날 오픈할 사람이 없으면 규칙 대상자를 데려옴 */
+      function prefOpenOf(e) { return ruleOf(e, d, 'open', 'prefer'); }
+      var working0 = staffed.concat(picked);
+      var hasPref = false;
+      for (var w0 = 0; w0 < working0.length; w0++) { if (prefOpenOf(working0[w0])) { hasPref = true; break; } }
+      if (!hasPref) {
+        var cands = employees.filter(function (e) {
+          if (!prefOpenOf(e)) return false;
+          if (!free(e, d)) return false;
+          if ((e.portion || 1) < 1) return false;
+          if (hours[e.id] + 8 > maxH) return false;
+          if (noClopen && lastClose[e.id] === addDays(d, -1)) return false;
+          return true;
+        }).sort(function (a, b) { return (hours[a.id] - hours[b.id]) || (a.id < b.id ? -1 : 1); });
+        var bring = cands.length ? cands[0] : null;
+        if (bring) {
+          if (picked.length) {
+            /* 인원 수는 그대로 두고 근로시간이 가장 많은 사람과 교체 */
+            var drop = picked.slice().sort(function (a, b) { return hours[b.id] - hours[a.id]; })[0];
+            picked = picked.filter(function (x) { return x !== drop; });
+            picked.push(bring);
+          } else if (staffed.length < need) {
+            picked.push(bring);
+          }
+        }
+      }
+
+      if (picked.length) {
+        function safeOf(e) { return !noClopen || lastClose[e.id] !== addDays(d, -1); }
+        var pool2 = picked.slice();
+        var opener = null;
+        if (!dayPinned.open) {
+          var ranked = pool2.slice().sort(function (a, b) {
+            var ra = prefOpenOf(a) ? 0 : 1, rb = prefOpenOf(b) ? 0 : 1;
+            if (ra !== rb) return ra - rb;
+            return (safeOf(b) ? 1 : 0) - (safeOf(a) ? 1 : 0);
+          });
+          for (var i2 = 0; i2 < ranked.length; i2++) {
+            if (safeOf(ranked[i2])) { opener = ranked[i2]; break; }
+          }
+          if (!opener) opener = ranked[0];
+        }
+        var rest = pool2.filter(function (e) { return e !== opener; });
+        var closer = null;
+        if (!dayPinned.close && rest.length) {
+          /* 마감 시간대를 지킬 바리스타가 이미 없으면 마감은 바리스타가 맡음 */
+          var ceDay = closeEndOf(s, d);
+          var closeCovered = false;
+          for (var s1 = 0; s1 < staffed.length; s1++) {
+            var se = staffed[s1];
+            if (!se.barista) continue;
+            var ssh = parseShift(out[se.id][d]);
+            if (ssh && ssh.type === 'work' && ssh.end >= ceDay - 30) { closeCovered = true; break; }
+          }
+          var closerPool = rest;
+          if (!closeCovered) {
+            var baristas = rest.filter(function (e) { return e.barista; });
+            if (baristas.length) closerPool = baristas;
+          }
+          closerPool.sort(function (a, b) {
+            var ra = ruleOf(a, d, 'close', 'prefer') ? 0 : 1, rb = ruleOf(b, d, 'close', 'prefer') ? 0 : 1;
+            if (ra !== rb) return ra - rb;
+            return (closeCnt[a.id] - closeCnt[b.id]) || (hours[a.id] - hours[b.id]);
+          });
+          closer = closerPool[0];
+        }
+        var mids = rest.filter(function (e) { return e !== closer; });
+
+        if (opener) assign(opener, d, slotCode('open', d));
+        if (closer) { assign(closer, d, slotCode('close', d)); lastClose[closer.id] = d; }
+        mids.forEach(function (e) { assign(e, d, slotCode('mid', d)); });
+      }
+    });
+
+    function gapMin(d) {
+      var cov = coverage(employees, out, d, openAt(d), closeEndOf(s, d));
+      return cov.gaps.reduce(function (a, g) { return a + (g.to - g.from); }, 0);
+    }
+
+    /* 4) 같은 날 같은 근로시간끼리 역할 교환 (바리스타가 마감·오픈을 맡도록) */
+    for (var r1 = 0; r1 < 6; r1++) {
+      var improved = false;
+      for (var di = 0; di < dates.length; di++) {
+        var d1 = dates[di];
+        var base = gapMin(d1);
+        if (!base) continue;
+        var working = employees.filter(function (e) {
+          var sh = parseShift(out[e.id][d1]);
+          return sh && sh.type === 'work';
+        });
+        var best = null;
+        for (var a = 0; a < working.length; a++) {
+          for (var b = a + 1; b < working.length; b++) {
+            var A = working[a], B = working[b];
+            if (isPinned(A, d1) || isPinned(B, d1)) continue;
+            if (!!A.barista === !!B.barista) continue;
+            var ca = out[A.id][d1], cb = out[B.id][d1];
+            var sa = parseShift(ca), sb = parseShift(cb);
+            if (!sa || !sb || Math.abs(sa.hours - sb.hours) > 0.01) continue;
+            out[A.id][d1] = cb; out[B.id][d1] = ca;
+            var m = gapMin(d1);
+            if (m < base && (!best || m < best.m)) best = { m: m, A: A, B: B, ca: ca, cb: cb };
+            out[A.id][d1] = ca; out[B.id][d1] = cb;
+          }
+        }
+        if (best) {
+          out[best.A.id][d1] = best.cb;
+          out[best.B.id][d1] = best.ca;
+          improved = true;
+        }
+      }
+      if (!improved) break;
+    }
+
+    /* 5) 그래도 빈 시간대가 있으면 쉬는 바리스타 투입 */
+    for (var r2 = 0; r2 < 4; r2++) {
+      var changed2 = false;
+      for (var dj = 0; dj < dates.length && !changed2; dj++) {
+        var d2 = dates[dj];
+        var cov = coverage(employees, out, d2, openAt(d2), closeEndOf(s, d2));
+        if (!cov.gaps.length) continue;
+        var g = cov.gaps[0];
+        var cEnd = closeEndOf(s, d2);
+        var cands2 = employees.filter(function (e) {
+          return e.barista && free(e, d2) && hours[e.id] + 8 <= maxH;
+        }).sort(function (x, y) { return hours[x.id] - hours[y.id]; });
+        if (!cands2.length) continue;
+        var pick = cands2[0];
+        var st = Math.max(openAt(d2), Math.floor(g.from / 60) * 60);
+        var en = Math.max(g.to, st + 540);
+        if (en > cEnd) en = cEnd;
+        /* 너무 짧게 잡히면 8시간 근무로 늘림 (마감 쪽 빈자리면 출근을 앞당김) */
+        if (en - st < 300) {
+          if (en >= cEnd) st = Math.max(openAt(d2), en - 540);
+          else en = Math.min(cEnd, st + 540);
+        }
+        assign(pick, d2, codeFromTimes(st, en));
+        changed2 = true;
+      }
+      if (!changed2) break;
+    }
+
+    /* 6) 마감 후 오픈(클로픈) 금지 — 고정 규칙으로 잡힌 근무는 옮기지 않고 경고 */
+    var clopen = [];
+    if (noClopen) {
+      for (var i3 = 0; i3 < dates.length - 1; i3++) {
+        (function (d, nd) {
+          employees.forEach(function (e) {
+            var sh = parseShift(out[e.id][d]);
+            var ns = parseShift(out[e.id][nd]);
+            if (!sh || !ns || sh.type !== 'work' || ns.type !== 'work') return;
+            if (shiftKind(sh, closeEndOf(s, d), openAt(d)) !== 'close' || shiftKind(ns, closeEndOf(s, nd), openAt(nd)) !== 'open') return;
+            if (isPinned(e, nd)) { clopen.push({ date: nd, empId: e.id, name: e.name }); return; }
+            var alt = employees.filter(function (o) {
+              if (o.id === e.id) return false;
+              if (isPinned(o, nd)) return false;
+              if (!o.barista) return false;
+              var os = parseShift(out[o.id][nd]);
+              if (!os || os.type !== 'work') return false;
+              var ko = shiftKind(os, closeEndOf(s, nd), openAt(nd));
+              return ko === 'mid' || ko === 'close';
+            });
+            if (alt.length) {
+              alt.sort(function (x, y) {
+                var kx = shiftKind(parseShift(out[x.id][nd]), closeEndOf(s, nd), openAt(nd)) === 'mid' ? 0 : 1;
+                var ky = shiftKind(parseShift(out[y.id][nd]), closeEndOf(s, nd), openAt(nd)) === 'mid' ? 0 : 1;
+                return (kx - ky) || (openCnt[x.id] - openCnt[y.id]);
+              });
+              var o = alt[0];
+              var eCode = out[e.id][nd], oCode = out[o.id][nd];
+              unassign(o, nd); unassign(e, nd);
+              assign(o, nd, eCode);
+              assign(e, nd, oCode);
+            } else {
+              clopen.push({ date: nd, empId: e.id, name: e.name });
+            }
+          });
+        })(dates[i3], dates[i3 + 1]);
+      }
+    }
+
+    /* 7) 최종 검증 */
+    var warn = [];
+    dates.forEach(function (d) {
+      var cov2 = coverage(employees, out, d, openAt(d), closeEndOf(s, d));
+      cov2.gaps.forEach(function (g2) {
+        warn.push({ date: d, type: 'barista', from: g2.from, to: g2.to, msg: dowName(d) + ' ' + monthDay(d) + ' ' + fmtHM(g2.from) + '~' + fmtHM(g2.to) + ' 바리스타 없음' });
+      });
+      if (!dayStaff(employees, out, d)) warn.push({ date: d, type: 'empty', msg: dowName(d) + ' ' + monthDay(d) + ' 근무자 없음' });
+    });
+    clopen.forEach(function (c) {
+      warn.push({ date: c.date, type: 'clopen', msg: dowName(c.date) + ' ' + monthDay(c.date) + ' ' + c.name + ' 클로픈(마감 다음 날 오픈)' });
+    });
+    /* 우선 규칙을 지키지 못한 경우 (휴무·휴가·52시간·클로픈 등으로 밀린 날) */
+    dates.forEach(function (d) {
+      rules.forEach(function (rl) {
+        if (rl.strength === 'require') return;
+        employees.forEach(function (e) {
+          if (!ruleEmpMatch(rl, e) || !ruleDaysMatch(rl, d)) return;
+          var sh = parseShift(out[e.id][d]);
+          if (!sh || sh.type !== 'work') return;
+          if (shiftKind(sh, closeEndOf(s, d), openAt(d)) === rl.slot) return;
+          warn.push({ date: d, type: 'rule', msg: dowName(d) + ' ' + monthDay(d) + ' ' + ruleName(e) + ' — ' + (RULE_SLOTS[rl.slot] || '') + ' 우선 규칙을 지키지 못했어요' });
+        });
+      });
+    });
+    ruleNotes.forEach(function (n) { warn.push(n); });
+
+    return { sched: out, warnings: warn, ruleCount: rules.length };
+  }
+
+  /* ---------------- 엑셀 ---------------- */
+  function wbSetCell(ws, XLSX, r, c, cell) {
+    ws[XLSX.utils.encode_cell({ r: r, c: c })] = cell;
+  }
+  function timeCell(min) { return { t: 'n', v: min / 1440, z: 'hh:mm' }; }
+  function fcell(f, v) { return v === undefined ? { t: 'n', f: f } : { t: 'n', f: f, v: v }; }
+  function ncell(v) { return { t: 'n', v: v }; }
+  function dayHeader(s) { return monthDay(s) + ' (' + dowName(s) + ')'; }
+
+  /* 52시간 시트 — 근무표 + 종합장 */
+  function build52(XLSX, o) {
+    var employees = o.employees, sched = o.sched, settings = o.settings;
+    var start = o.period.start, end = o.period.end;
+    var dates = datesBetween(start, end);
+    var weeks = weeksOf(start, end);
+    var n = dates.length;
+    var stat = {};
+    employees.forEach(function (e) { stat[e.id] = statsFor([e], sched, dates, settings)[0]; });
+
+    var rows = [];
+    rows.push(['커피앳웍스 이마빌딩점 근무표']);
+    rows.push(['급여기간 ' + start + ' ~ ' + end + ' (' + n + '일) · 작성일 ' + (o.today || '')]);
+    rows.push(['숫자 = 출근 시각 (9시간 체류 · 휴게 1시간 · 실근로 8시간 / 마감은 정리 30분 포함 8시간 30분) / "출근~퇴근" · 휴무 · 휴가']);
+
+    var head = ['NO', '성명', '닉네임', '직책', '인분', '구분'];
+    for (var i = 0; i < n; i++) head.push(dayHeader(dates[i]));
+    head.push('근로일수', '총근로(h)', '휴무일수', '휴가일수');
+    rows.push(head);
+
+    var blocks = [];
+    employees.forEach(function (e, ei) {
+      var br = rows.length;
+      var base = [ei + 1, e.name, e.nick || '', e.role || '', e.portion || 1, '근무'];
+      var blankIn = [null, null, null, null, null, '출근'];
+      var blankOut = [null, null, null, null, null, '퇴근'];
+      var blankH = [null, null, null, null, null, '실근로(h)'];
+      var k;
+      for (k = 0; k < n; k++) { base.push(null); blankIn.push(null); blankOut.push(null); blankH.push(null); }
+      for (k = 0; k < 4; k++) { base.push(null); blankIn.push(null); blankOut.push(null); blankH.push(null); }
+      rows.push(base); rows.push(blankIn); rows.push(blankOut); rows.push(blankH);
+      blocks.push({ emp: e, row: br, stat: stat[e.id] });
+    });
+
+    var ws = XLSX.utils.aoa_to_sheet(rows);
+
+    blocks.forEach(function (b) {
+      var rowWork = b.row, rowIn = b.row + 1, rowOut = b.row + 2, rowHour = b.row + 3;
+      dates.forEach(function (d, di) {
+        var col = 6 + di;
+        var sh = parseShift((sched[b.emp.id] || {})[d]);
+        var addr = XLSX.utils.encode_cell({ r: rowWork, c: col });
+        if (sh && (sh.type === 'off' || sh.type === 'vac')) {
+          ws[addr] = { t: 's', v: sh.type === 'off' ? '휴무' : '휴가' };
+          return;
+        }
+        if (sh && sh.type === 'etc') { ws[addr] = { t: 's', v: sh.raw }; return; }
+        if (sh && sh.type === 'work') {
+          ws[addr] = { t: 's', v: sh.raw };
+          wbSetCell(ws, XLSX, rowIn, col, timeCell(sh.start));
+          wbSetCell(ws, XLSX, rowOut, col, timeCell(sh.end % 1440));
+        }
+        var a = XLSX.utils.encode_cell({ r: rowIn, c: col });
+        var b2 = XLSX.utils.encode_cell({ r: rowOut, c: col });
+        var f = 'IF(' + a + '="","",ROUND((' + b2 + '-' + a + ')*24-IF((' + b2 + '-' + a + ')*24>=9,1,IF((' + b2 + '-' + a + ')*24>=4,0.5,0)),2))';
+        wbSetCell(ws, XLSX, rowHour, col, sh && sh.type === 'work' ? fcell(f, sh.hours) : fcell(f));
+      });
+
+      var c1 = XLSX.utils.encode_cell({ r: rowIn, c: 6 });
+      var c2 = XLSX.utils.encode_cell({ r: rowIn, c: 6 + n - 1 });
+      var w1 = XLSX.utils.encode_cell({ r: rowWork, c: 6 });
+      var w2 = XLSX.utils.encode_cell({ r: rowWork, c: 6 + n - 1 });
+      var h1 = XLSX.utils.encode_cell({ r: rowHour, c: 6 });
+      var h2 = XLSX.utils.encode_cell({ r: rowHour, c: 6 + n - 1 });
+      wbSetCell(ws, XLSX, rowWork, 6 + n, fcell('COUNT(' + c1 + ':' + c2 + ')', b.stat.days));
+      wbSetCell(ws, XLSX, rowWork, 7 + n, fcell('ROUND(SUM(' + h1 + ':' + h2 + '),1)', b.stat.hours));
+      wbSetCell(ws, XLSX, rowWork, 8 + n, fcell('COUNTIF(' + w1 + ':' + w2 + ',"휴무")', b.stat.off));
+      wbSetCell(ws, XLSX, rowWork, 9 + n, fcell('COUNTIF(' + w1 + ':' + w2 + ',"휴가")', b.stat.vac));
+    });
+
+    var cols = [{ wch: 4 }, { wch: 10 }, { wch: 8 }, { wch: 12 }, { wch: 6 }, { wch: 11 }];
+    for (var ci = 0; ci < n; ci++) cols.push({ wch: 11 });
+    cols.push({ wch: 9 }, { wch: 10 }, { wch: 10 }, { wch: 10 });
+    ws['!cols'] = cols;
+    ws['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 6 } }];
+
+    /* ---- 종합장 ---- */
+    var sum = [];
+    sum.push(['종합장 · 커피앳웍스 이마빌딩점']);
+    sum.push(['급여기간 ' + start + ' ~ ' + end + ' (' + n + '일) · 주간 근로시간으로 52시간 초과 여부를 확인']);
+    var h2r = ['NO', '성명', '닉네임', '직책', '근무일수', '총근로(h)'];
+    weeks.forEach(function (w, wi) { h2r.push((wi + 1) + '주차(' + monthDay(w.start) + '~' + monthDay(w.end) + ')'); });
+    h2r.push('최대주간(h)', '52시간', '휴무', '휴가', '오픈', '미들', '마감', '주말', '일평균(h)');
+    sum.push(h2r);
+
+    var weekStartCol = 6;
+    var sumBlocks = [];
+    employees.forEach(function (e, ei) {
+      var br = sum.length;
+      var rowArr = [ei + 1, e.name, e.nick || '', e.role || '', null, null];
+      weeks.forEach(function () { rowArr.push(null); });
+      for (var q = 0; q < 9; q++) rowArr.push(null);
+      sum.push(rowArr);
+      sumBlocks.push({ emp: e, row: br, stat: stat[e.id], block: blocks[ei] });
+    });
+
+    var ws2 = XLSX.utils.aoa_to_sheet(sum);
+    sumBlocks.forEach(function (b) {
+      var src = b.block;
+      var rowWork = src.row, rowHour = src.row + 3;
+      var in1 = XLSX.utils.encode_cell({ r: rowWork + 1, c: 6 });
+      var in2 = XLSX.utils.encode_cell({ r: rowWork + 1, c: 6 + n - 1 });
+      var hr1 = XLSX.utils.encode_cell({ r: rowHour, c: 6 });
+      var hr2 = XLSX.utils.encode_cell({ r: rowHour, c: 6 + n - 1 });
+      wbSetCell(ws2, XLSX, b.row, 4, fcell("COUNT('근무표'!" + in1 + ":" + in2 + ")", b.stat.days));
+      wbSetCell(ws2, XLSX, b.row, 5, fcell("ROUND(SUM('근무표'!" + hr1 + ":" + hr2 + "),1)", b.stat.hours));
+
+      var perWeek = [];
+      weeks.forEach(function (w, wi) {
+        var from = dates.indexOf(w.dates[0]), to = dates.indexOf(w.dates[w.dates.length - 1]);
+        var a = XLSX.utils.encode_cell({ r: rowHour, c: 6 + from });
+        var z = XLSX.utils.encode_cell({ r: rowHour, c: 6 + to });
+        var hv = 0;
+        w.dates.forEach(function (d) { var sh = parseShift((sched[b.emp.id] || {})[d]); if (sh && sh.type === 'work') hv += sh.hours; });
+        hv = Math.round(hv * 10) / 10;
+        perWeek.push(hv);
+        wbSetCell(ws2, XLSX, b.row, weekStartCol + wi, fcell("ROUND(SUM('근무표'!" + a + ":" + z + "),1)", hv));
+      });
+      var mx = Math.max.apply(null, perWeek.concat([0]));
+      var wFirst = XLSX.utils.encode_cell({ r: b.row, c: weekStartCol });
+      var wLast = XLSX.utils.encode_cell({ r: b.row, c: weekStartCol + weeks.length - 1 });
+      wbSetCell(ws2, XLSX, b.row, weekStartCol + weeks.length, fcell('MAX(' + wFirst + ':' + wLast + ')', mx));
+      wbSetCell(ws2, XLSX, b.row, weekStartCol + weeks.length + 1,
+        { t: 's', f: 'IF(' + XLSX.utils.encode_cell({ r: b.row, c: weekStartCol + weeks.length }) + '>52,"초과","OK")', v: mx > 52 ? '초과' : 'OK' });
+      wbSetCell(ws2, XLSX, b.row, weekStartCol + weeks.length + 2,
+        fcell("COUNTIF('근무표'!" + XLSX.utils.encode_cell({ r: rowWork, c: 6 }) + ":" + XLSX.utils.encode_cell({ r: rowWork, c: 6 + n - 1 }) + ',"휴무")', b.stat.off));
+      wbSetCell(ws2, XLSX, b.row, weekStartCol + weeks.length + 3,
+        fcell("COUNTIF('근무표'!" + XLSX.utils.encode_cell({ r: rowWork, c: 6 }) + ":" + XLSX.utils.encode_cell({ r: rowWork, c: 6 + n - 1 }) + ',"휴가")', b.stat.vac));
+      wbSetCell(ws2, XLSX, b.row, weekStartCol + weeks.length + 4, ncell(b.stat.open));
+      wbSetCell(ws2, XLSX, b.row, weekStartCol + weeks.length + 5, ncell(b.stat.mid));
+      wbSetCell(ws2, XLSX, b.row, weekStartCol + weeks.length + 6, ncell(b.stat.close));
+      wbSetCell(ws2, XLSX, b.row, weekStartCol + weeks.length + 7, ncell(b.stat.weekend));
+      var daysC = XLSX.utils.encode_cell({ r: b.row, c: 4 });
+      var totC = XLSX.utils.encode_cell({ r: b.row, c: 5 });
+      var avg = b.stat.days ? Math.round((b.stat.hours / b.stat.days) * 10) / 10 : 0;
+      wbSetCell(ws2, XLSX, b.row, weekStartCol + weeks.length + 8, fcell('IF(' + daysC + '=0,0,ROUND(' + totC + '/' + daysC + ',1))', avg));
+    });
+    var cols2 = [{ wch: 4 }, { wch: 10 }, { wch: 8 }, { wch: 12 }, { wch: 9 }, { wch: 10 }];
+    weeks.forEach(function () { cols2.push({ wch: 16 }); });
+    for (var q2 = 0; q2 < 9; q2++) cols2.push({ wch: 9 });
+    ws2['!cols'] = cols2;
+    ws2['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 6 } }];
+
+    var wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, '근무표');
+    XLSX.utils.book_append_sheet(wb, ws2, '종합장');
+    return wb;
+  }
+
+  /* SPC IN 2.0 — 직원별 3줄(근무/출근/퇴근) + 주별 합계 */
+  function buildSPC(XLSX, o) {
+    var employees = o.employees, sched = o.sched, settings = o.settings;
+    var start = o.period.start, end = o.period.end;
+    var dates = datesBetween(start, end);
+    var weeks = weeksOf(start, end);
+    var n = dates.length;
+
+    var rows = [];
+    rows.push(['SPC IN 2.0']);
+    rows.push(['점포명', '커피앳웍스 이마빌딩점', null, '급여기간', start + ' ~ ' + end + ' (' + n + '일)']);
+    rows.push(['작성일', o.today || '', null, '기준', '9시간 체류 · 휴게 1시간 · 실근로 8시간 (마감은 8시간 30분)']);
+
+    var head = ['구분', '성명', '닉네임'];
+    dates.forEach(function (d) { head.push(dayHeader(d)); });
+    weeks.forEach(function (w, wi) { head.push((wi + 1) + '주 합계'); });
+    head.push('총근무(일)', '총휴무(일)', '총근로(h)');
+    rows.push(head);
+
+    var blocks = [];
+    employees.forEach(function (e) {
+      var br = rows.length;
+      var a = [null, e.name, e.nick || ''];
+      var b = ['출근', null, null];
+      var c = ['퇴근', null, null];
+      for (var k = 0; k < n; k++) { a.push(null); b.push(null); c.push(null); }
+      for (var k2 = 0; k2 < weeks.length; k2++) { a.push(null); b.push(null); c.push(null); }
+      for (var k3 = 0; k3 < 3; k3++) { a.push(null); b.push(null); c.push(null); }
+      rows.push(a); rows.push(b); rows.push(c);
+      blocks.push({ emp: e, row: br, stat: statsFor([e], sched, dates, settings)[0] });
+    });
+
+    var ws = XLSX.utils.aoa_to_sheet(rows);
+
+    blocks.forEach(function (b) {
+      var rWork = b.row, rIn = b.row + 1, rOut = b.row + 2;
+      ws[XLSX.utils.encode_cell({ r: rWork, c: 0 })] = { t: 's', v: '근무' };
+      dates.forEach(function (d, di) {
+        var col = 3 + di;
+        var sh = parseShift((sched[b.emp.id] || {})[d]);
+        if (sh && sh.type === 'work') {
+          ws[XLSX.utils.encode_cell({ r: rWork, c: col })] = { t: 's', v: sh.raw };
+          wbSetCell(ws, XLSX, rIn, col, timeCell(sh.start));
+          wbSetCell(ws, XLSX, rOut, col, timeCell(sh.end % 1440));
+        } else if (sh && (sh.type === 'off' || sh.type === 'vac')) {
+          ws[XLSX.utils.encode_cell({ r: rWork, c: col })] = { t: 's', v: sh.type === 'off' ? '휴무' : '휴가' };
+        } else if (sh && sh.type === 'etc') {
+          ws[XLSX.utils.encode_cell({ r: rWork, c: col })] = { t: 's', v: sh.raw };
+        }
+      });
+
+      weeks.forEach(function (w, wi) {
+        var c1 = 3 + dates.indexOf(w.dates[0]);
+        var c2 = 3 + dates.indexOf(w.dates[w.dates.length - 1]);
+        var A = XLSX.utils.encode_cell({ r: rIn, c: c1 }) + ':' + XLSX.utils.encode_cell({ r: rIn, c: c2 });
+        var B = XLSX.utils.encode_cell({ r: rOut, c: c1 }) + ':' + XLSX.utils.encode_cell({ r: rOut, c: c2 });
+        var dur = '((' + B + '-' + A + ')*24)';
+        var f = 'ROUND(SUMPRODUCT((' + A + '<>"")*' + dur + ')-1*SUMPRODUCT((' + A + '<>"")*(' + dur + '>=9))-0.5*SUMPRODUCT((' + A + '<>"")*(' + dur + '>=4)*(' + dur + '<9)),1)';
+        var hv = 0;
+        w.dates.forEach(function (d) { var sh = parseShift((sched[b.emp.id] || {})[d]); if (sh && sh.type === 'work') hv += sh.hours; });
+        wbSetCell(ws, XLSX, rWork, 3 + n + wi, fcell(f, Math.round(hv * 10) / 10));
+      });
+
+      var allIn = XLSX.utils.encode_cell({ r: rIn, c: 3 }) + ':' + XLSX.utils.encode_cell({ r: rIn, c: 3 + n - 1 });
+      var allWork = XLSX.utils.encode_cell({ r: rWork, c: 3 }) + ':' + XLSX.utils.encode_cell({ r: rWork, c: 3 + n - 1 });
+      var wkFrom = 3 + n, wkTo = 3 + n + weeks.length - 1;
+      var wkRange = XLSX.utils.encode_cell({ r: rWork, c: wkFrom }) + ':' + XLSX.utils.encode_cell({ r: rWork, c: wkTo });
+      wbSetCell(ws, XLSX, rWork, 3 + n + weeks.length, fcell('COUNT(' + allIn + ')', b.stat.days));
+      wbSetCell(ws, XLSX, rWork, 4 + n + weeks.length, fcell('COUNTIF(' + allWork + ',"휴무")', b.stat.off));
+      wbSetCell(ws, XLSX, rWork, 5 + n + weeks.length, fcell('ROUND(SUM(' + wkRange + '),1)', b.stat.hours));
+    });
+
+    var cols = [{ wch: 8 }, { wch: 10 }, { wch: 8 }];
+    for (var i = 0; i < n; i++) cols.push({ wch: 11 });
+    weeks.forEach(function () { cols.push({ wch: 11 }); });
+    cols.push({ wch: 11 }, { wch: 11 }, { wch: 11 });
+    ws['!cols'] = cols;
+    ws['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 5 } }];
+
+    var wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'SPC IN 2.0');
+    return wb;
+  }
+
+  /* ---------------- 기본 데이터 ---------------- */
+  function defaultEmployees() {
+    return [
+      { id: 'e1', name: '이원영', nick: '로웰', role: '점장', portion: 1, barista: true, fixed: null, memo: '' },
+      { id: 'e2', name: '김희진', nick: '진', role: '헤드바리스타', portion: 1, barista: true, fixed: null, memo: '11/27~12/3 휴가' },
+      { id: 'e3', name: '한아름', nick: '로미', role: '바리스타', portion: 1, barista: true, fixed: null, memo: '12/4~12/10 휴가' },
+      { id: 'e4', name: '김규완', nick: '하디', role: '파트너', portion: 1, barista: false, fixed: null, memo: '평일 마감교육 · 주말 샌드교육' },
+      { id: 'e5', name: '조윤채', nick: '유니', role: 'AR', portion: 0.5, barista: false, fixed: { days: [1, 2, 3, 4, 5], start: '07:00', end: '14:00' }, memo: '' },
+      { id: 'e6', name: '고경빈', nick: '빈', role: 'AR', portion: 0.5, barista: false, fixed: { days: [1, 2, 3, 4, 5], start: '07:30', end: '13:30' }, memo: '' },
+      { id: 'e7', name: '양찬희', nick: '희', role: 'AR', portion: 0.25, barista: false, fixed: { days: [1, 2, 3, 4, 5], start: '17:00', end: '21:00' }, memo: '' }
+    ];
+  }
+
+  function defaultSettings() {
+    return {
+      openTime: '07:00', weekendOpenTime: 8,
+      openerStart: 7, midStart: 10, closerStart: '12:00', closerEnd: '21:30',
+      weekendCloserEnd: '17:30',
+      weekdayStaff: 3, weekendStaff: 3,
+      maxWeekly: 52, enforce52: true, noClopen: true, baristaCover: true, fixedReflect: true,
+      payStartDay: 16,
+      mode: 'week', anchor: '2026-12-07'
+    };
+  }
+
+  /* 사진(12/7~12/13) 기준 예시 데이터 */
+  function defaultSchedule() {
+    return {
+      e1: { '2026-12-07': '7', '2026-12-08': '7', '2026-12-09': '7', '2026-12-10': '7', '2026-12-11': '7', '2026-12-12': '휴무', '2026-12-13': '샌드교육' },
+      e2: { '2026-12-07': '10', '2026-12-08': '8', '2026-12-09': '10', '2026-12-10': '10', '2026-12-11': '6', '2026-12-12': '8~17:30', '2026-12-13': '8~17:30' },
+      e3: { '2026-12-07': '휴가', '2026-12-08': '휴가', '2026-12-09': '5', '2026-12-10': '6', '2026-12-11': '12~21:30', '2026-12-12': '8~17:30', '2026-12-13': '8~17:30' },
+      e4: { '2026-12-07': '12~21:30', '2026-12-08': '12~21:30', '2026-12-09': '12~21:30', '2026-12-10': '12~21:30', '2026-12-11': '8', '2026-12-12': '6', '2026-12-13': '7' },
+      e5: { '2026-12-07': '7~14', '2026-12-08': '7~14', '2026-12-09': '7~14', '2026-12-10': '7~14', '2026-12-11': '7~14' },
+      e6: { '2026-12-07': '7:30~13:30', '2026-12-08': '7:30~13:30', '2026-12-09': '7:30~13:30', '2026-12-10': '7:30~13:30', '2026-12-11': '7:30~13:30' },
+      e7: { '2026-12-07': '17~21', '2026-12-08': '17~21', '2026-12-09': '17~21', '2026-12-10': '17~21', '2026-12-11': '17~21' }
+    };
+  }
+
+  function defaultSales() {
+    return {
+      '2026-12-07': 2103, '2026-12-08': 2231, '2026-12-09': 2537, '2026-12-10': 2414,
+      '2026-12-11': 1863, '2026-12-12': 990, '2026-12-13': 555
+    };
+  }
+
+  return {
+    DOW: DOW, pad: pad, ymd: ymd, parseYmd: parseYmd, addDays: addDays, dowOf: dowOf, dowName: dowName,
+    isWeekend: isWeekend, weekStartOf: weekStartOf, weekDates: weekDates, monthDay: monthDay,
+    monthDayLong: monthDayLong, fullLabel: fullLabel, payPeriodFor: payPeriodFor, datesBetween: datesBetween, weeksOf: weeksOf,
+    toMin: toMin, fmtHM: fmtHM, hmShort: hmShort, codeFromTimes: codeFromTimes, parseShift: parseShift,
+    shiftKind: shiftKind, closeEndOf: closeEndOf, closeAtOf: closeAtOf, openAtOf: openAtOf, PRESETS: PRESETS, normalizeCode: normalizeCode,
+    dayStaff: dayStaff, dayHours: dayHours, coverage: coverage, statsFor: statsFor, weeklyHours: weeklyHours,
+    autoAssign: autoAssign, mix: mix,
+    defaultRules: defaultRules, ruleOn: ruleOn, ruleDaysMatch: ruleDaysMatch, ruleEmpMatch: ruleEmpMatch,
+    ruleMatches: ruleMatches, ruleTargetLabel: ruleTargetLabel, ruleLabel: ruleLabel,
+    RULE_DAYS: RULE_DAYS, RULE_SLOTS: RULE_SLOTS, RULE_STRENGTH: RULE_STRENGTH,
+    build52: build52, buildSPC: buildSPC,
+    defaultEmployees: defaultEmployees, defaultSettings: defaultSettings,
+    defaultSchedule: defaultSchedule, defaultSales: defaultSales
+  };
+});
