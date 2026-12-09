@@ -49,6 +49,107 @@
     return out;
   }
 
+  /* ---------------- 공휴일 ---------------- */
+  /* 2025~2028 대한민국 법정공휴일 · 대체공휴일 (한국천문연구원 특일정보/월력요항 기준)
+     공휴일도 주말과 같이 10:00~17:00 영업(마감 정리 30분 → 17:30 퇴근)으로 봅니다.
+     2026년부터 노동절(5/1)·제헌절(7/17)이 공휴일로 지정됐고, 2027년부터 두 날에도 대체공휴일이 적용됩니다.
+     신정(1/1)과 현충일은 대체공휴일 대상이 아니어서 주말과 겹쳐도 대체일이 없습니다. */
+  var HOLIDAYS = {
+    '2025-01-01': '신정',
+    '2025-01-27': '임시공휴일',
+    '2025-01-28': '설 연휴', '2025-01-29': '설날', '2025-01-30': '설 연휴',
+    '2025-03-01': '삼일절', '2025-03-03': '삼일절 대체',
+    '2025-05-05': '어린이날·부처님오신날', '2025-05-06': '부처님오신날 대체',
+    '2025-06-06': '현충일',
+    '2025-08-15': '광복절',
+    '2025-10-03': '개천절',
+    '2025-10-05': '추석 연휴', '2025-10-06': '추석', '2025-10-07': '추석 연휴', '2025-10-08': '추석 대체',
+    '2025-10-09': '한글날',
+    '2025-12-25': '성탄절',
+
+    '2026-01-01': '신정',
+    '2026-02-16': '설 연휴', '2026-02-17': '설날', '2026-02-18': '설 연휴',
+    '2026-03-01': '삼일절', '2026-03-02': '삼일절 대체',
+    '2026-05-01': '노동절',
+    '2026-05-05': '어린이날',
+    '2026-05-24': '부처님오신날', '2026-05-25': '부처님오신날 대체',
+    '2026-06-03': '지방선거',
+    '2026-06-06': '현충일',
+    '2026-07-17': '제헌절',
+    '2026-08-15': '광복절', '2026-08-17': '광복절 대체',
+    '2026-09-24': '추석 연휴', '2026-09-25': '추석', '2026-09-26': '추석 연휴',
+    '2026-10-03': '개천절', '2026-10-05': '개천절 대체',
+    '2026-10-09': '한글날',
+    '2026-12-25': '성탄절',
+
+    '2027-01-01': '신정',
+    '2027-02-06': '설 연휴', '2027-02-07': '설날', '2027-02-08': '설 연휴', '2027-02-09': '설날 대체',
+    '2027-03-01': '삼일절',
+    '2027-05-01': '노동절', '2027-05-03': '노동절 대체',
+    '2027-05-05': '어린이날',
+    '2027-05-13': '부처님오신날',
+    '2027-06-06': '현충일',
+    '2027-07-17': '제헌절', '2027-07-19': '제헌절 대체',
+    '2027-08-15': '광복절', '2027-08-16': '광복절 대체',
+    '2027-09-14': '추석 연휴', '2027-09-15': '추석', '2027-09-16': '추석 연휴',
+    '2027-10-03': '개천절', '2027-10-04': '개천절 대체',
+    '2027-10-09': '한글날', '2027-10-11': '한글날 대체',
+    '2027-12-25': '성탄절', '2027-12-27': '성탄절 대체',
+
+    '2028-01-01': '신정',
+    '2028-01-26': '설 연휴', '2028-01-27': '설날', '2028-01-28': '설 연휴',
+    '2028-03-01': '삼일절',
+    '2028-04-12': '국회의원선거',
+    '2028-05-01': '노동절',
+    '2028-05-02': '부처님오신날',
+    '2028-05-05': '어린이날',
+    '2028-06-06': '현충일',
+    '2028-07-17': '제헌절',
+    '2028-08-15': '광복절',
+    '2028-10-02': '추석 연휴', '2028-10-03': '추석·개천절', '2028-10-04': '추석 연휴', '2028-10-05': '추석 대체',
+    '2028-10-09': '한글날',
+    '2028-12-25': '성탄절'
+  };
+
+  /* 내장 표의 공휴일 이름 (없으면 '') */
+  function holidayName(s) {
+    var k = String(s == null ? '' : s);
+    return Object.prototype.hasOwnProperty.call(HOLIDAYS, k) ? HOLIDAYS[k] : '';
+  }
+
+  /* 날짜별 true/false 표에서 값 읽기 — 없으면 null (배열도 허용) */
+  function flagOf(map, d) {
+    if (!map) return null;
+    if (Object.prototype.toString.call(map) === '[object Array]') return map.indexOf(d) >= 0 ? true : null;
+    if (Object.prototype.hasOwnProperty.call(map, d)) return !!map[d];
+    return null;
+  }
+
+  /* 공휴일인지 — 내장 표 + 사용자 지정(settings.holidays) − 사용자 해제(settings.holidayOverrides) */
+  function isHoliday(dateStr, settings) {
+    var d = String(dateStr == null ? '' : dateStr);
+    var s = settings || {};
+    var ov = flagOf(s.holidayOverrides, d);
+    if (ov === false) return false;
+    if (ov === true) return true;
+    var us = flagOf(s.holidays, d);
+    if (us === false) return false;
+    if (us === true) return true;
+    return !!holidayName(d);
+  }
+
+  /* 화면에 붙일 공휴일 이름 — 공휴일이 아니면 '' */
+  function holidayLabel(dateStr, settings) {
+    if (!isHoliday(dateStr, settings)) return '';
+    return holidayName(dateStr) || '공휴일';
+  }
+
+  /* 주말과 같은 근무 기준(10~17시 영업, 마감 30분 연장, 주말 정규 인원)을 쓰는 날 */
+  function isOffDaySchedule(dateStr, settings) {
+    return isWeekend(dateStr) || isHoliday(dateStr, settings);
+  }
+  var isHolidayOrWeekend = isOffDaySchedule;
+
   /* ---------------- 근무 코드 ---------------- */
   /* 숫자 하나 = 그 시각 출근, 총 9시간 체류 / 휴게 1시간 → 실근로 8시간
      (마감 근무는 점포 정리 30분이 붙어 9시간 30분 체류 → 휴게 1시간 = 실근로 8시간 30분) */
@@ -81,10 +182,11 @@
   /* 마감 후 점포 정리 고정 30분 */
   var CLEANUP_MIN = 30;
 
-  /* 영업 시작 시각 — 평일 07:00, 주말 08:00 */
+  /* 영업 시작 시각 — 평일 07:00, 주말 08:00, 공휴일 10:00 */
   function openAtOf(settings, date) {
     var s = settings || {};
-    if (isWeekend(date)) return toMin(s.weekendOpenTime || '08:00');
+    if (isWeekend(date)) return toMin(s.weekendOpenTime != null ? s.weekendOpenTime : '08:00');
+    if (isHoliday(date, s)) return toMin(s.holidayOpenTime != null ? s.holidayOpenTime : '10:00');
     return toMin(s.openTime || '07:00');
   }
 
@@ -93,10 +195,11 @@
     return closeEndOf(settings, date) - CLEANUP_MIN;
   }
 
-  /* 마감 근무 퇴근 시각 — 평일 21:30, 주말 17:30 (정리 30분 포함, 근무표 커버리지 종료) */
+  /* 마감 근무 퇴근 시각 — 평일 21:30, 주말·공휴일 17:30 (정리 30분 포함, 근무표 커버리지 종료) */
   function closeEndOf(settings, date) {
     var s = settings || {};
     if (isWeekend(date)) return toMin(s.weekendCloserEnd || '17:30');
+    if (isHoliday(date, s)) return toMin(s.holidayCloserEnd || s.weekendCloserEnd || '17:30');
     return toMin(s.closerEnd || '21:30');
   }
 
@@ -191,7 +294,7 @@
 
   function statsFor(employees, sched, dates, settings) {
     return employees.map(function (e) {
-      var row = { id: e.id, hours: 0, days: 0, open: 0, mid: 0, close: 0, off: 0, vac: 0, weekend: 0, etc: 0, list: [] };
+      var row = { id: e.id, hours: 0, days: 0, open: 0, mid: 0, close: 0, off: 0, vac: 0, weekend: 0, holiday: 0, etc: 0, list: [] };
       dates.forEach(function (d) {
         var sh = parseShift((sched[e.id] || {})[d]);
         if (!sh) return;
@@ -199,6 +302,7 @@
           row.hours += sh.hours; row.days++;
           var k = shiftKind(sh, closeEndOf(settings, d), openAtOf(settings, d)); row[k]++;
           if (isWeekend(d)) row.weekend++;
+          else if (isHoliday(d, settings)) row.holiday++;
           row.list.push({ date: d, code: sh.raw, kind: k, start: sh.start, end: sh.end, hours: sh.hours });
         } else if (sh.type === 'off') { row.off++; row.list.push({ date: d, code: '휴무', kind: 'off' }); }
         else if (sh.type === 'vac') { row.vac++; row.list.push({ date: d, code: '휴가', kind: 'vac' }); }
@@ -237,7 +341,7 @@
      rule = { id, target:{type:'role',role:'점장'} | {type:'emp',empId:'e1'},
               days:'weekday'|'weekend'|'all', slot:'open'|'mid'|'close',
               strength:'prefer'|'require', on:true|false } */
-  var RULE_DAYS = { weekday: '평일', weekend: '주말', all: '매일' };
+  var RULE_DAYS = { weekday: '평일', weekend: '주말·공휴일', all: '매일' };
   var RULE_SLOTS = { open: '오픈', mid: '미들', close: '마감' };
   var RULE_STRENGTH = { prefer: '가능하면(우선)', require: '고정(반드시)' };
 
@@ -251,10 +355,10 @@
 
   function ruleOn(r) { return !!r && r.on !== false; }
 
-  function ruleDaysMatch(r, date) {
+  function ruleDaysMatch(r, date, settings) {
     var k = r && r.days;
-    if (k === 'weekday') return !isWeekend(date);
-    if (k === 'weekend') return isWeekend(date);
+    if (k === 'weekday') return !isOffDaySchedule(date, settings);
+    if (k === 'weekend') return isOffDaySchedule(date, settings);
     return true;
   }
 
@@ -266,10 +370,10 @@
     return false;
   }
 
-  function ruleMatches(r, e, date, slot) {
+  function ruleMatches(r, e, date, slot, settings) {
     if (!ruleOn(r)) return false;
     if (slot && r.slot !== slot) return false;
-    return ruleDaysMatch(r, date) && ruleEmpMatch(r, e);
+    return ruleDaysMatch(r, date, settings) && ruleEmpMatch(r, e);
   }
 
   function ruleTargetLabel(r, employees) {
@@ -358,13 +462,12 @@
     var rules = (ctx.rules || []).filter(ruleOn);
     var maxH = (s.enforce52 === false) ? 999 : (s.maxWeekly || 52);
     var openMin = toMin(s.openTime || '07:00');
-    var wkOpenMin = toMin(s.weekendOpenTime || '08:00');
-    function openAt(d) { return isWeekend(d) ? wkOpenMin : openMin; }
+    /* 주말·공휴일 영업 시작 */
+    function openAt(d) { return openAtOf(s, d); }
     var openerH = s.openerStart == null ? 7 : s.openerStart;
     var midH = s.midStart == null ? 10 : s.midStart;
     var closeStart = toMin(s.closerStart || '12:00');
     var closeEnd = toMin(s.closerEnd || '21:30');
-    var wkCloseEnd = toMin(s.weekendCloserEnd || '17:30');
     var weekdayNeed = s.weekdayStaff || 3;
     var weekendNeed = s.weekendStaff || 3;
     var noClopen = s.noClopen !== false;
@@ -400,6 +503,7 @@
       if (sh && sh.type === 'work') {
         hours[e.id] += sh.hours;
         if (isWeekend(d)) weekendCnt[e.id]++;
+        else if (isHoliday(d, s)) weekendCnt[e.id]++;
         var k = shiftKind(sh, closeEndOf(s, d), openAt(d));
         if (k === 'open') openCnt[e.id]++;
         if (k === 'close') closeCnt[e.id]++;
@@ -413,6 +517,7 @@
       if (sh && sh.type === 'work') {
         hours[e.id] -= sh.hours;
         if (isWeekend(d)) weekendCnt[e.id]--;
+        else if (isHoliday(d, s)) weekendCnt[e.id]--;
         var k = shiftKind(sh, closeEndOf(s, d), openAt(d));
         if (k === 'open') openCnt[e.id]--;
         if (k === 'close') closeCnt[e.id]--;
@@ -420,25 +525,31 @@
       delete out[e.id][d];
     }
 
-    /* 시간대별 기본 근무 코드 */
+    /* 시간대별 기본 근무 코드 — 주말·공휴일은 짧은 영업시간에 맞춘 코드
+       (오픈은 영업 종료에 퇴근, 마감은 정리 30분까지) */
     function slotCode(slot, d) {
-      if (slot === 'open') return isWeekend(d) ? String(Math.floor(openAt(d) / 60)) : String(openerH);
-      if (slot === 'close') return isWeekend(d) ? codeFromTimes(openAt(d), wkCloseEnd) : codeFromTimes(closeStart, closeEnd);
-      return isWeekend(d) ? codeFromTimes(openAt(d), wkCloseEnd) : String(midH);
+      if (isOffDaySchedule(d, s)) {
+        if (slot === 'open') return codeFromTimes(openAt(d), closeAtOf(s, d));
+        return codeFromTimes(openAt(d), closeEndOf(s, d));
+      }
+      if (slot === 'open') return String(openerH);
+      if (slot === 'close') return codeFromTimes(closeStart, closeEnd);
+      return String(midH);
     }
 
     function ruleOf(e, d, slot, strength) {
       for (var i = 0; i < rules.length; i++) {
         var r = rules[i];
         if (strength && r.strength !== strength) continue;
-        if (ruleMatches(r, e, d, slot)) return r;
+        if (ruleMatches(r, e, d, slot, s)) return r;
       }
       return null;
     }
 
-    /* 2) AR·TM 고정 시간대 반영 */
+    /* 2) AR·TM 고정 시간대 반영 — 고정 시간은 평일 근무 기준이므로 주말·공휴일에는 넣지 않음 */
     if (s.fixedReflect !== false) {
       dates.forEach(function (d) {
+        if (isOffDaySchedule(d, s)) return;
         var wd = dowOf(d);
         employees.forEach(function (e) {
           if (!e.fixed || !e.fixed.days || e.fixed.days.indexOf(wd) < 0) return;
@@ -507,7 +618,7 @@
         if (rl.strength === 'require') return;
         dates.forEach(function (dd) {
           employees.forEach(function (e) {
-            if (!ruleEmpMatch(rl, e) || !ruleDaysMatch(rl, dd)) return;
+            if (!ruleEmpMatch(rl, e) || !ruleDaysMatch(rl, dd, s)) return;
             var sh = parseShift(out[e.id][dd]);
             if (!sh || sh.type !== 'work') return;
             if (shiftKind(sh, closeEndOf(s, dd), openAt(dd)) === rl.slot) return;
@@ -532,7 +643,7 @@
     /* 3) 정규 인력 배정 */
     dates.forEach(function (d, dayIdx) {
       var prevD = dayIdx > 0 ? dates[dayIdx - 1] : null;
-      var need = isWeekend(d) ? weekendNeed : weekdayNeed;
+      var need = isOffDaySchedule(d, s) ? weekendNeed : weekdayNeed;
       var staffed = employees.filter(function (e) {
         var sh = parseShift(out[e.id][d]);
         return sh && sh.type === 'work' && (e.portion || 1) >= 1;
@@ -979,7 +1090,7 @@
       rules.forEach(function (rl) {
         if (rl.strength === 'require') return;
         employees.forEach(function (e) {
-          if (!ruleEmpMatch(rl, e) || !ruleDaysMatch(rl, d)) return;
+          if (!ruleEmpMatch(rl, e) || !ruleDaysMatch(rl, d, s)) return;
           var sh = parseShift(out[e.id][d]);
           if (!sh || sh.type !== 'work') return;
           if (shiftKind(sh, closeEndOf(s, d), openAt(d)) === rl.slot) return;
@@ -1002,7 +1113,10 @@
   function timeCell(min) { return { t: 'n', v: min / 1440, z: 'hh:mm' }; }
   function fcell(f, v) { return v === undefined ? { t: 'n', f: f } : { t: 'n', f: f, v: v }; }
   function ncell(v) { return { t: 'n', v: v }; }
-  function dayHeader(s) { return monthDay(s) + ' (' + dowName(s) + ')'; }
+  function dayHeader(s, settings) {
+    var hol = holidayName(s) && isHoliday(s, settings) ? '·' + holidayName(s) : '';
+    return monthDay(s) + ' (' + dowName(s) + ')' + hol;
+  }
 
   /* 52시간 시트 — 근무표 + 종합장 */
   function build52(XLSX, o) {
@@ -1020,7 +1134,7 @@
     rows.push(['숫자 = 출근 시각 (9시간 체류 · 휴게 1시간 · 실근로 8시간 / 마감은 정리 30분 포함 8시간 30분) / "출근~퇴근" · 휴무 · 휴가']);
 
     var head = ['NO', '성명', '닉네임', '직책', '인분', '구분'];
-    for (var i = 0; i < n; i++) head.push(dayHeader(dates[i]));
+    for (var i = 0; i < n; i++) head.push(dayHeader(dates[i], settings));
     head.push('근로일수', '총근로(h)', '휴무일수', '휴가일수');
     rows.push(head);
 
@@ -1086,7 +1200,7 @@
     sum.push(['급여기간 ' + start + ' ~ ' + end + ' (' + n + '일) · 주간 근로시간으로 52시간 초과 여부를 확인']);
     var h2r = ['NO', '성명', '닉네임', '직책', '근무일수', '총근로(h)'];
     weeks.forEach(function (w, wi) { h2r.push((wi + 1) + '주차(' + monthDay(w.start) + '~' + monthDay(w.end) + ')'); });
-    h2r.push('최대주간(h)', '52시간', '휴무', '휴가', '오픈', '미들', '마감', '주말', '일평균(h)');
+    h2r.push('최대주간(h)', '52시간', '휴무', '휴가', '오픈', '미들', '마감', '주말·공휴일', '일평균(h)');
     sum.push(h2r);
 
     var weekStartCol = 6;
@@ -1135,7 +1249,7 @@
       wbSetCell(ws2, XLSX, b.row, weekStartCol + weeks.length + 4, ncell(b.stat.open));
       wbSetCell(ws2, XLSX, b.row, weekStartCol + weeks.length + 5, ncell(b.stat.mid));
       wbSetCell(ws2, XLSX, b.row, weekStartCol + weeks.length + 6, ncell(b.stat.close));
-      wbSetCell(ws2, XLSX, b.row, weekStartCol + weeks.length + 7, ncell(b.stat.weekend));
+      wbSetCell(ws2, XLSX, b.row, weekStartCol + weeks.length + 7, ncell(b.stat.weekend + (b.stat.holiday || 0)));
       var daysC = XLSX.utils.encode_cell({ r: b.row, c: 4 });
       var totC = XLSX.utils.encode_cell({ r: b.row, c: 5 });
       var avg = b.stat.days ? Math.round((b.stat.hours / b.stat.days) * 10) / 10 : 0;
@@ -1167,7 +1281,7 @@
     rows.push(['작성일', o.today || '', null, '기준', '9시간 체류 · 휴게 1시간 · 실근로 8시간 (마감은 8시간 30분)']);
 
     var head = ['구분', '성명', '닉네임'];
-    dates.forEach(function (d) { head.push(dayHeader(d)); });
+    dates.forEach(function (d) { head.push(dayHeader(d, settings)); });
     weeks.forEach(function (w, wi) { head.push((wi + 1) + '주 합계'); });
     head.push('총근무(일)', '총휴무(일)', '총근로(h)');
     rows.push(head);
@@ -1253,6 +1367,8 @@
   function defaultSettings() {
     return {
       openTime: '07:00', weekendOpenTime: 8,
+      holidayOpenTime: 10, holidayCloserEnd: '17:30',
+      holidays: {}, holidayOverrides: {},
       openerStart: 7, midStart: 10, closerStart: '12:00', closerEnd: '21:30',
       weekendCloserEnd: '17:30',
       weekdayStaff: 3, weekendStaff: 3,
@@ -1286,6 +1402,8 @@
   return {
     DOW: DOW, pad: pad, ymd: ymd, parseYmd: parseYmd, addDays: addDays, dowOf: dowOf, dowName: dowName,
     isWeekend: isWeekend, weekStartOf: weekStartOf, weekDates: weekDates, monthDay: monthDay,
+    holidayName: holidayName, isHoliday: isHoliday, holidayLabel: holidayLabel,
+    isOffDaySchedule: isOffDaySchedule, isHolidayOrWeekend: isHolidayOrWeekend, HOLIDAYS: HOLIDAYS,
     monthDayLong: monthDayLong, fullLabel: fullLabel, payPeriodFor: payPeriodFor, datesBetween: datesBetween, weeksOf: weeksOf,
     toMin: toMin, fmtHM: fmtHM, hmShort: hmShort, codeFromTimes: codeFromTimes, parseShift: parseShift,
     shiftKind: shiftKind, closeEndOf: closeEndOf, closeAtOf: closeAtOf, openAtOf: openAtOf, PRESETS: PRESETS, normalizeCode: normalizeCode,

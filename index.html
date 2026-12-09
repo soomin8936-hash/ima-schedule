@@ -108,6 +108,9 @@ th.day{width:64px;text-align:center;padding:6px 0 7px;background:var(--paper);bo
 th.day .dw{display:block;font-size:11px;font-weight:800}
 th.day .dd{display:block;font-size:9.5px;color:var(--muted);margin-top:1px}
 th.day.we .dw{color:var(--berry)}
+th.day.hol{background:var(--berry-soft)}
+th.day.hol .dw{color:var(--berry)}
+th.day .hol-nm{display:block;font-size:8px;font-weight:800;color:var(--berry);line-height:1.15;margin-top:1px;max-width:60px;margin-left:auto;margin-right:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 th.day.sat .dw{color:var(--amber)}
 th.day.is-today{background:var(--amber-soft)}
 th.day.is-today .dw{color:var(--open-fg)}
@@ -152,6 +155,15 @@ td.hrs.over{color:var(--berry);font-weight:700}
 .daycard .dc-h b{font-size:11px;font-weight:800}
 .daycard .dc-h span{font-family:"JetBrains Mono",monospace;font-size:9.5px;color:var(--muted)}
 .daycard .dc-h .we{color:var(--berry)}
+.daycard .hol-btn{margin-left:auto}
+.hol-btn{
+  flex:none;font-family:inherit;font-size:8px;font-weight:800;line-height:1;white-space:nowrap;
+  max-width:58px;overflow:hidden;text-overflow:ellipsis;padding:3px 4px;border-radius:6px;
+  border:1px dashed var(--line);background:transparent;color:var(--muted);
+}
+.hol-btn.on{border:1px solid var(--berry);background:var(--berry-soft);color:var(--berry)}
+.hol-btn:active{filter:brightness(.95)}
+body.locked .hol-btn{opacity:.55}
 .dc-row{display:flex;justify-content:space-between;align-items:baseline;gap:6px;margin-top:3px}
 .dc-row span{font-size:9.5px;color:var(--muted);font-weight:600}
 .dc-row b{font-family:"JetBrains Mono",monospace;font-size:11px;font-weight:700}
@@ -168,6 +180,7 @@ td.hrs.over{color:var(--berry);font-weight:700}
 .cov-h{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
 .cov-h h2{margin:0;font-size:13px;font-weight:800}
 .badge{font-size:10.5px;font-weight:800;border-radius:999px;padding:3px 8px}
+.cov-h h2 em.cov-hol{font-style:normal;font-size:10px;font-weight:800;color:var(--berry);background:var(--berry-soft);border-radius:6px;padding:2px 5px;margin-left:4px;vertical-align:1px}
 .badge.ok{background:var(--leaf-soft);color:var(--leaf)}
 .badge.warn{background:var(--berry-soft);color:var(--berry)}
 .timeline{display:flex;gap:1.5px;height:12px;border-radius:4px;overflow:hidden;margin-top:2px}
@@ -423,7 +436,7 @@ body.locked .mut{opacity:.45;pointer-events:none}
 <div class="toast" id="toast"></div>
 
 <script src="xlsx.full.min.js"></script>
-<script src="core.js?v=5"></script>
+<script src="core.js?v=6"></script>
 <script src="webcore.js"></script>
 <script>
 (function () {
@@ -550,6 +563,30 @@ body.locked .mut{opacity:.45;pointer-events:none}
   function getCode(id, date) { return (S.sched[id] || {})[date] || ''; }
   function saveSettings() { store.set('settings', S.settings); markDirty(); }
 
+  /* ---------------- 공휴일 지정/해제 ---------------- */
+  /* 내장 공휴일은 settings.holidayOverrides[날짜]=false 로 해제하고,
+     임시공휴일처럼 직접 지정하는 날은 settings.holidays[날짜]=true 로 넣어요. */
+  function toggleHoliday(d) {
+    if (guard()) return false;
+    var s = S.settings;
+    s.holidays = s.holidays || {};
+    s.holidayOverrides = s.holidayOverrides || {};
+    var builtin = C.holidayName(d);
+    if (C.isHoliday(d, s)) {
+      if (builtin) s.holidayOverrides[d] = false;
+      else delete s.holidays[d];
+    } else {
+      if (builtin) delete s.holidayOverrides[d];
+      else s.holidays[d] = true;
+    }
+    saveSettings();
+    render();
+    toast(C.isHoliday(d, s)
+      ? C.monthDay(d) + ' 공휴일 · 10:00~17:00 영업(마감 17:30)'
+      : C.monthDay(d) + ' 평일 근무 · 07:00~21:00 영업(마감 21:30)');
+    return true;
+  }
+
   /* 배정 규칙 스위치 — 보기 전용이면 막고, 관리자면 저장 + 구글 시트 동기화 */
   function setSetting(key, val) {
     if (!key) return false;
@@ -650,8 +687,11 @@ body.locked .mut{opacity:.45;pointer-events:none}
     html += '<div class="tblwrap"><table class="rot"><thead><tr><th class="corner">직원</th>';
     dates.forEach(function (d) {
       var dw = C.dowOf(d);
-      var cls = 'day' + (dw === 0 ? ' we' : dw === 6 ? ' sat' : '') + (d === TODAY ? ' is-today' : '');
-      html += '<th class="' + cls + '"><span class="dw">' + C.dowName(d) + '</span><span class="dd mono">' + C.monthDay(d) + '</span></th>';
+      var hol = C.holidayLabel(d, S.settings);
+      var cls = 'day' + (dw === 0 ? ' we' : dw === 6 ? ' sat' : '') + (hol ? ' hol' : '') + (d === TODAY ? ' is-today' : '');
+      html += '<th class="' + cls + '"><span class="dw">' + C.dowName(d) + '</span>' +
+        (hol ? '<span class="hol-nm">' + esc(hol) + '</span>' : '') +
+        '<span class="dd mono">' + C.monthDay(d) + '</span></th>';
     });
     html += '<th class="hrs">주간</th></tr></thead><tbody>';
 
@@ -686,8 +726,10 @@ body.locked .mut{opacity:.45;pointer-events:none}
       var prod = (staff && sales) ? Math.round(sales / staff) : null;
       var cov = C.coverage(S.emps, S.sched, d, C.openAtOf(S.settings, d), C.closeEndOf(S.settings, d));
       var dw = C.dowOf(d);
-      html += '<div class="daycard' + (d === S.selDay ? ' sel' : '') + '" data-day="' + d + '">' +
-        '<div class="dc-h"><b class="' + (dw === 0 ? 'we' : '') + '">' + C.dowName(d) + '</b><span>' + C.monthDay(d) + '</span></div>' +
+      var hol = C.holidayLabel(d, S.settings);
+      html += '<div class="daycard' + (d === S.selDay ? ' sel' : '') + (hol ? ' hol' : '') + '" data-day="' + d + '">' +
+        '<div class="dc-h"><b class="' + (dw === 0 ? 'we' : '') + '">' + C.dowName(d) + '</b><span>' + C.monthDay(d) + '</span>' +
+        '<button class="hol-btn' + (hol ? ' on' : '') + '" data-hol="' + d + '" title="' + (hol ? '공휴일 해제' : '공휴일로 지정') + '">' + (hol ? esc(hol) : '공휴일') + '</button></div>' +
         '<div class="dc-row"><span>STAFF</span><b>' + staff + '</b></div>' +
         '<div class="dc-row"><span>매출</span><input class="sales-in mono' + (ADMIN ? '' : ' mut') + '" data-date="' + d + '" inputmode="numeric"' + (ADMIN ? '' : ' readonly') + ' value="' + comma(sales) + '"></div>' +
         '<div class="dc-row"><span>인당</span><b class="prod-' + d + '">' + (prod == null ? '–' : comma(prod)) + '</b></div>' +
@@ -710,9 +752,15 @@ body.locked .mut{opacity:.45;pointer-events:none}
     });
     $$('.daycard').forEach(function (card) {
       card.addEventListener('click', function (ev) {
-        if (ev.target.closest('input')) return;
+        if (ev.target.closest('input') || ev.target.closest('[data-hol]')) return;
         S.selDay = card.getAttribute('data-day'); S.reqDate = null; S.reqNote = '';
         renderRoster();
+      });
+    });
+    $$('[data-hol]').forEach(function (b) {
+      b.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        toggleHoliday(b.getAttribute('data-hol'));
       });
     });
     $$('.cell').forEach(function (b) {
@@ -748,7 +796,7 @@ body.locked .mut{opacity:.45;pointer-events:none}
     }).join('');
 
     var h = '<div class="card"><div class="card-b">';
-    h += '<div class="cov-h"><h2>' + C.monthDay(d) + ' (' + C.dowName(d) + ') 바리스타 배정</h2>' +
+    h += '<div class="cov-h"><h2>' + C.monthDay(d) + ' (' + C.dowName(d) + ')' + (C.holidayLabel(d, S.settings) ? ' <em class="cov-hol">' + esc(C.holidayLabel(d, S.settings)) + '</em>' : '') + ' 바리스타 배정</h2>' +
       (cov.gaps.length ? '<span class="badge warn">' + cov.gaps.length + '구간 비어 있음</span>' : '<span class="badge ok">이상 없음</span>') + '</div>';
     h += '<div class="timeline">' + bars + '</div>';
     h += '<div class="scale"><span>' + C.fmtHM(openMin) + '</span><span>' + C.fmtHM((openMin + closeMin) / 2) + '</span><span>' + C.fmtHM(closeMin) + '</span></div>';
@@ -810,7 +858,11 @@ body.locked .mut{opacity:.45;pointer-events:none}
       ['21:00', '21:30', '22:00'].map(function (t) { return '<option value="' + t + '"' + (s.closerEnd === t ? ' selected' : '') + '>' + t + '</option>'; }).join('') + '</select></label>' +
       '<label class="field"><span class="lab">주말 마감 퇴근</span><select class="inp" data-set="weekendCloserEnd">' +
       ['16:30', '17:00', '17:30', '18:00'].map(function (t) { return '<option value="' + t + '"' + (s.weekendCloserEnd === t ? ' selected' : '') + '>' + t + '</option>'; }).join('') + '</select></label></div>';
-    h += '<div class="hint">평일 07:00~21:00 · 주말 08:00~17:00 영업이고, 마감 근무는 점포 정리 30분이 붙어요. 주말에 6·7시처럼 먼저 나오는 청소 근무는 근무표에서 직접 넣으면 그대로 집계돼요.</div>';
+    h += '<div class="row2"><label class="field"><span class="lab">공휴일 오픈 출근</span><select class="inp" data-set="holidayOpenTime">' +
+      [9, 10, 11, 12].map(function (n) { return '<option value="' + n + '"' + (Number(s.holidayOpenTime) === n ? ' selected' : '') + '>' + n + ':00</option>'; }).join('') + '</select></label>' +
+      '<label class="field"><span class="lab">공휴일 마감 퇴근</span><select class="inp" data-set="holidayCloserEnd">' +
+      ['16:30', '17:00', '17:30', '18:00'].map(function (t) { return '<option value="' + t + '"' + (s.holidayCloserEnd === t ? ' selected' : '') + '>' + t + '</option>'; }).join('') + '</select></label></div>';
+    h += '<div class="hint">평일 07:00~21:00 · 주말 08:00~17:00 · 공휴일 10:00~17:00 영업이고, 마감 근무는 점포 정리 30분이 붙어요. 주말·공휴일 정규 인원은 위의 주말 정규 인원을 따라요. 6·7시처럼 먼저 나오는 청소 근무는 근무표에서 직접 넣으면 그대로 집계돼요.</div>';
     h += '</div></div>';
 
     /* 직원별 배정 규칙 */
@@ -900,7 +952,7 @@ body.locked .mut{opacity:.45;pointer-events:none}
         if (guard()) return;
         var key = sel.getAttribute('data-set');
         var v = sel.value;
-        S.settings[key] = (key === 'closerStart' || key === 'closerEnd' || key === 'weekendCloserEnd') ? v : Number(v);
+        S.settings[key] = (key === 'closerStart' || key === 'closerEnd' || key === 'weekendCloserEnd' || key === 'holidayCloserEnd') ? v : Number(v);
         saveSettings();
       });
     });
@@ -935,7 +987,7 @@ body.locked .mut{opacity:.45;pointer-events:none}
     }).join('') + '</optgroup>';
     h += '</select></label>';
     h += '<div class="row2"><label class="field"><span class="lab">요일 범위</span><select class="inp" id="rDays">' +
-      [['weekday', '평일(월~금)'], ['weekend', '주말(토·일)'], ['all', '매일']].map(function (p) {
+      [['weekday', '평일(공휴일 제외)'], ['weekend', '주말·공휴일'], ['all', '매일']].map(function (p) {
         return '<option value="' + p[0] + '"' + (r.days === p[0] ? ' selected' : '') + '>' + p[1] + '</option>';
       }).join('') + '</select></label>';
     h += '<label class="field"><span class="lab">시간대</span><select class="inp" id="rSlot">' +
@@ -1203,7 +1255,7 @@ body.locked .mut{opacity:.45;pointer-events:none}
         '<div class="st-h' + (over ? ' over' : '') + '">' + st.hours + 'h' + (S.settings.mode === 'pay' ? '<em>최대 주 ' + mx + 'h</em>' : '') + '</div>' +
         '<div class="st-go">›</div>' +
         '<div class="st-bar"><i class="' + (over ? 'over' : '') + '" style="width:' + w + '%"></i></div>' +
-        '<div class="st-meta"><span>근무 ' + st.days + '</span><span>오픈 ' + st.open + '</span><span>미들 ' + st.mid + '</span><span>마감 ' + st.close + '</span><span>휴무 ' + st.off + '</span><span>휴가 ' + st.vac + '</span><span>주말 ' + st.weekend + '</span>' +
+        '<div class="st-meta"><span>근무 ' + st.days + '</span><span>오픈 ' + st.open + '</span><span>미들 ' + st.mid + '</span><span>마감 ' + st.close + '</span><span>휴무 ' + st.off + '</span><span>휴가 ' + st.vac + '</span><span>주말·공휴일 ' + (st.weekend + (st.holiday || 0)) + '</span>' +
         (over ? '<span class="w">52시간 초과</span>' : '') +
         '</div>' +
         '</div>';
@@ -1481,7 +1533,7 @@ body.locked .mut{opacity:.45;pointer-events:none}
     });
     h += '</div>';
     h += '<div class="card-b" style="padding:12px 0 0"><div class="st-meta" style="font-size:10.5px">' +
-      '<span>근무 ' + st.days + '</span><span>오픈 ' + st.open + '</span><span>미들 ' + st.mid + '</span><span>마감 ' + st.close + '</span><span>휴무 ' + st.off + '</span><span>휴가 ' + st.vac + '</span><span>주말 ' + st.weekend + '</span></div></div>';
+      '<span>근무 ' + st.days + '</span><span>오픈 ' + st.open + '</span><span>미들 ' + st.mid + '</span><span>마감 ' + st.close + '</span><span>휴무 ' + st.off + '</span><span>휴가 ' + st.vac + '</span><span>주말·공휴일 ' + (st.weekend + (st.holiday || 0)) + '</span></div></div>';
     openSheet(h);
     $('#shClose').addEventListener('click', closeSheet);
   }
@@ -1791,6 +1843,9 @@ body.locked .mut{opacity:.45;pointer-events:none}
     setSyncUrl: function (u) { setSyncUrl(u); },
     syncUrl: function () { return SYNC.url; },
     setSetting: function (k, v) { return setSetting(k, v); },
+    toggleHoliday: function (d) { return toggleHoliday(d); },
+    isHoliday: function (d) { return C.isHoliday(d, S.settings); },
+    holidayLabel: function (d) { return C.holidayLabel(d, S.settings); },
     showTab: function (t) { S.tab = t; render(); },
     autoResult: function () { return $('#autoResult') ? $('#autoResult').innerHTML : ''; },
     runAuto: function () { runAuto(); return $('#autoResult') ? $('#autoResult').innerHTML : ''; }
