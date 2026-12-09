@@ -702,7 +702,7 @@ body.locked .mut{opacity:.45;pointer-events:none}
     $$('.daycard').forEach(function (card) {
       card.addEventListener('click', function (ev) {
         if (ev.target.closest('input')) return;
-        S.selDay = card.getAttribute('data-day'); S.reqDate = null;
+        S.selDay = card.getAttribute('data-day'); S.reqDate = null; S.reqNote = '';
         renderRoster();
       });
     });
@@ -1469,17 +1469,17 @@ body.locked .mut{opacity:.45;pointer-events:none}
       b.addEventListener('click', function () {
         S.settings.mode = b.getAttribute('data-mode');
         saveSettings();
-        S.selDay = null; S.reqDate = null;
+        S.selDay = null; S.reqDate = null; S.reqNote = '';
         render();
       });
     });
     $('#prev').addEventListener('click', function () {
       S.settings.anchor = C.addDays(S.settings.anchor, -7);
-      saveSettings(); S.selDay = null; S.reqDate = null; render();
+      saveSettings(); S.selDay = null; S.reqDate = null; S.reqNote = ''; render();
     });
     $('#next').addEventListener('click', function () {
       S.settings.anchor = C.addDays(S.settings.anchor, 7);
-      saveSettings(); S.selDay = null; S.reqDate = null; render();
+      saveSettings(); S.selDay = null; S.reqDate = null; S.reqNote = ''; render();
     });
     $('#btnToday').addEventListener('click', function () {
       S.settings.anchor = TODAY;
