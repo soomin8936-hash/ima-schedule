@@ -289,6 +289,40 @@
       RULE_SLOTS[r.slot] || '오픈', RULE_STRENGTH[r.strength] || RULE_STRENGTH.prefer].join(' · ');
   }
 
+  /* ---------------- 시간대 연속성 ---------------- */
+  /* 한 시간대를 맡으면 최소 2일 이어지게 본다.
+     zigzags() = 1일짜리로 끊긴 시간대 목록. 사용자가 허용한 전환은 빼고 셈.
+       · 휴무·휴가 바로 전날의 오픈 출근(기간 마지막 날 포함)은 1일이어도 허용
+       · 미들 → 오픈 전환은 허용
+       · 앞뒤가 모두 휴무인 1일 근무는 시간대 전환이 아니므로 제외
+       · 마감 → 다음 날 오픈(클로픈)은 따로 금지 */
+  function zigzags(employees, sched, dates, settings) {
+    var bad = [];
+    (employees || []).forEach(function (e) {
+      var seq = (dates || []).map(function (d) {
+        var sh = parseShift((sched[e.id] || {})[d]);
+        if (!sh || sh.type !== 'work') return null;
+        return shiftKind(sh, closeEndOf(settings, d), openAtOf(settings, d));
+      });
+      for (var i = 0; i < seq.length; i++) {
+        var k = seq[i];
+        if (!k) continue;
+        var prevSame = i > 0 && seq[i - 1] === k;
+        var nextSame = i + 1 < seq.length && seq[i + 1] === k;
+        if (prevSame || nextSame) continue;           /* 2일 이상 이어짐 */
+        var prevK = i > 0 ? seq[i - 1] : null;        /* null = 휴무·휴가·기간 밖 */
+        var nextK = i + 1 < seq.length ? seq[i + 1] : null;
+        if (prevK === null && nextK === null) continue;
+        if (k === 'open') {
+          if (nextK === null) continue;               /* 휴무 전 오픈 출근 — 허용 */
+          if (prevK === 'mid') continue;              /* 미들 → 오픈 전환 — 허용 */
+        }
+        bad.push({ empId: e.id, name: e.name, date: dates[i], kind: k });
+      }
+    });
+    return bad;
+  }
+
   /* ---------------- 자동 배정 ---------------- */
   function mix(a, b) {
     var o = {}, k;
@@ -419,8 +453,55 @@
       });
     });
 
+    /* ---------------- 시간대 연속성 (한 시간대를 맡으면 최소 2일) ---------------- */
+    /* 그날 그 직원의 시간대 (근무가 아니면 null) */
+    function kindOn(e, d) {
+      if (!d) return null;
+      var sh = parseShift(out[e.id][d]);
+      if (!sh || sh.type !== 'work') return null;
+      return shiftKind(sh, closeEndOf(s, d), openAt(d));
+    }
+    /* 전날 시간대 대비 얼마나 자연스러운지 — 0이 가장 좋음 */
+    function contRank(prev, target) {
+      if (!prev) return 1;                              /* 휴무·휴가 뒤 = 새로 시작 (페널티 없음) */
+      if (prev === target) return 0;                    /* 같은 시간대 유지 → 최우선 */
+      if (prev === 'mid' && target === 'open') return 2; /* 미들 → 오픈은 허용되는 전환 */
+      return 3;
+    }
+    /* 1일짜리로 끊긴 시간대(징검다리) — 사용자가 허용한 전환은 빼고 셈 */
+    function zigzagList() { return zigzags(employees, out, dates, s); }
+    /* 우선 규칙을 지키지 못한 횟수 (연속성 보정이 규칙을 깨지 않게 판정) */
+    function ruleMissCount() {
+      var n = 0;
+      rules.forEach(function (rl) {
+        if (rl.strength === 'require') return;
+        dates.forEach(function (dd) {
+          employees.forEach(function (e) {
+            if (!ruleEmpMatch(rl, e) || !ruleDaysMatch(rl, dd)) return;
+            var sh = parseShift(out[e.id][dd]);
+            if (!sh || sh.type !== 'work') return;
+            if (shiftKind(sh, closeEndOf(s, dd), openAt(dd)) === rl.slot) return;
+            n++;
+          });
+        });
+      });
+      return n;
+    }
+    function clopenCount() {
+      if (!noClopen) return 0;
+      var n = 0;
+      for (var i = 0; i < dates.length - 1; i++) {
+        var d = dates[i], nd = dates[i + 1];
+        employees.forEach(function (e) {
+          if (kindOn(e, d) === 'close' && kindOn(e, nd) === 'open') n++;
+        });
+      }
+      return n;
+    }
+
     /* 3) 정규 인력 배정 */
-    dates.forEach(function (d) {
+    dates.forEach(function (d, dayIdx) {
+      var prevD = dayIdx > 0 ? dates[dayIdx - 1] : null;
       var need = isWeekend(d) ? weekendNeed : weekdayNeed;
       var staffed = employees.filter(function (e) {
         var sh = parseShift(out[e.id][d]);
@@ -475,12 +556,35 @@
       if (picked.length) {
         function safeOf(e) { return !noClopen || lastClose[e.id] !== addDays(d, -1); }
         var pool2 = picked.slice();
+        /* 오픈을 맡아도 마감 시간대에 바리스타가 남는지 (오픈 근무는 마감까지 못 닿음)
+           내일 오픈 우선 규칙이 있어 오늘 마감을 맡을 수 없는 사람은 마감 후보로 보지 않음 */
+        function canOpen(e) {
+          if (!e.barista) return true;
+          var ceDay = closeEndOf(s, d);
+          for (var ci = 0; ci < staffed.length; ci++) {
+            var se = staffed[ci];
+            if (!se.barista) continue;
+            var ssh = parseShift(out[se.id][d]);
+            if (ssh && ssh.type === 'work' && ssh.end >= ceDay - 30) return true;
+          }
+          for (var cj = 0; cj < pool2.length; cj++) {
+            var pe = pool2[cj];
+            if (pe.id === e.id || !pe.barista) continue;
+            if (noClopen && ruleOf(pe, addDays(d, 1), 'open', 'prefer')) continue;
+            return true;
+          }
+          return false;
+        }
         var opener = null;
         if (!dayPinned.open) {
           var ranked = pool2.slice().sort(function (a, b) {
             var ra = prefOpenOf(a) ? 0 : 1, rb = prefOpenOf(b) ? 0 : 1;
             if (ra !== rb) return ra - rb;
-            return (safeOf(b) ? 1 : 0) - (safeOf(a) ? 1 : 0);
+            if (safeOf(a) !== safeOf(b)) return (safeOf(a) ? 0 : 1) - (safeOf(b) ? 0 : 1);
+            if (canOpen(a) !== canOpen(b)) return (canOpen(a) ? 0 : 1) - (canOpen(b) ? 0 : 1);
+            var ca = contRank(kindOn(a, prevD), 'open'), cb = contRank(kindOn(b, prevD), 'open');
+            if (ca !== cb) return ca - cb;
+            return (openCnt[a.id] - openCnt[b.id]) || (hours[a.id] - hours[b.id]);
           });
           for (var i2 = 0; i2 < ranked.length; i2++) {
             if (safeOf(ranked[i2])) { opener = ranked[i2]; break; }
@@ -507,6 +611,12 @@
           closerPool.sort(function (a, b) {
             var ra = ruleOf(a, d, 'close', 'prefer') ? 0 : 1, rb = ruleOf(b, d, 'close', 'prefer') ? 0 : 1;
             if (ra !== rb) return ra - rb;
+            /* 내일 오픈 우선 규칙 대상자는 오늘 마감을 피함 (클로픈 때문에 규칙이 깨지지 않게) */
+            var na = ruleOf(a, addDays(d, 1), 'open', 'prefer') ? 1 : 0;
+            var nb = ruleOf(b, addDays(d, 1), 'open', 'prefer') ? 1 : 0;
+            if (na !== nb) return na - nb;
+            var ca = contRank(kindOn(a, prevD), 'close'), cb = contRank(kindOn(b, prevD), 'close');
+            if (ca !== cb) return ca - cb;
             return (closeCnt[a.id] - closeCnt[b.id]) || (hours[a.id] - hours[b.id]);
           });
           closer = closerPool[0];
@@ -524,110 +634,237 @@
       return cov.gaps.reduce(function (a, g) { return a + (g.to - g.from); }, 0);
     }
 
-    /* 4) 같은 날 같은 근로시간끼리 역할 교환 (바리스타가 마감·오픈을 맡도록) */
-    for (var r1 = 0; r1 < 6; r1++) {
-      var improved = false;
-      for (var di = 0; di < dates.length; di++) {
-        var d1 = dates[di];
-        var base = gapMin(d1);
-        if (!base) continue;
-        var working = employees.filter(function (e) {
-          var sh = parseShift(out[e.id][d1]);
-          return sh && sh.type === 'work';
-        });
-        var best = null;
-        for (var a = 0; a < working.length; a++) {
-          for (var b = a + 1; b < working.length; b++) {
-            var A = working[a], B = working[b];
-            if (isPinned(A, d1) || isPinned(B, d1)) continue;
-            if (!!A.barista === !!B.barista) continue;
-            var ca = out[A.id][d1], cb = out[B.id][d1];
-            var sa = parseShift(ca), sb = parseShift(cb);
-            if (!sa || !sb || Math.abs(sa.hours - sb.hours) > 0.01) continue;
-            out[A.id][d1] = cb; out[B.id][d1] = ca;
-            var m = gapMin(d1);
-            if (m < base && (!best || m < best.m)) best = { m: m, A: A, B: B, ca: ca, cb: cb };
-            out[A.id][d1] = ca; out[B.id][d1] = cb;
+    /* 4~5) 바리스타 커버리지 채우기 — 같은 날 같은 근로시간끼리 역할 교환 + 쉬는 바리스타 투입 */
+    function fillCoverage() {
+      for (var r1 = 0; r1 < 6; r1++) {
+        var improved = false;
+        for (var di = 0; di < dates.length; di++) {
+          var d1 = dates[di];
+          var base = gapMin(d1);
+          if (!base) continue;
+          var working = employees.filter(function (e) {
+            var sh = parseShift(out[e.id][d1]);
+            return sh && sh.type === 'work';
+          });
+          var best = null;
+          for (var a = 0; a < working.length; a++) {
+            for (var b = a + 1; b < working.length; b++) {
+              var A = working[a], B = working[b];
+              if (isPinned(A, d1) || isPinned(B, d1)) continue;
+              if (!!A.barista === !!B.barista) continue;
+              var ca = out[A.id][d1], cb = out[B.id][d1];
+              var sa = parseShift(ca), sb = parseShift(cb);
+              if (!sa || !sb || Math.abs(sa.hours - sb.hours) > 0.01) continue;
+              out[A.id][d1] = cb; out[B.id][d1] = ca;
+              var m = gapMin(d1);
+              if (m < base && (!best || m < best.m)) best = { m: m, A: A, B: B, ca: ca, cb: cb };
+              out[A.id][d1] = ca; out[B.id][d1] = cb;
+            }
+          }
+          if (best) {
+            out[best.A.id][d1] = best.cb;
+            out[best.B.id][d1] = best.ca;
+            improved = true;
           }
         }
-        if (best) {
-          out[best.A.id][d1] = best.cb;
-          out[best.B.id][d1] = best.ca;
-          improved = true;
-        }
+        if (!improved) break;
       }
-      if (!improved) break;
+
+      for (var r2 = 0; r2 < 4; r2++) {
+        var changed2 = false;
+        for (var dj = 0; dj < dates.length && !changed2; dj++) {
+          var d2 = dates[dj];
+          var cov = coverage(employees, out, d2, openAt(d2), closeEndOf(s, d2));
+          if (!cov.gaps.length) continue;
+          var g = cov.gaps[0];
+          var cEnd = closeEndOf(s, d2);
+          var cands2 = employees.filter(function (e) {
+            return e.barista && free(e, d2) && hours[e.id] + 8 <= maxH;
+          }).sort(function (x, y) { return hours[x.id] - hours[y.id]; });
+          if (!cands2.length) continue;
+          var pick = cands2[0];
+          var st = Math.max(openAt(d2), Math.floor(g.from / 60) * 60);
+          var en = Math.max(g.to, st + 540);
+          if (en > cEnd) en = cEnd;
+          /* 너무 짧게 잡히면 8시간 근무로 늘림 (마감 쪽 빈자리면 출근을 앞당김) */
+          if (en - st < 300) {
+            if (en >= cEnd) st = Math.max(openAt(d2), en - 540);
+            else en = Math.min(cEnd, st + 540);
+          }
+          assign(pick, d2, codeFromTimes(st, en));
+          changed2 = true;
+        }
+        if (!changed2) break;
+      }
     }
 
-    /* 5) 그래도 빈 시간대가 있으면 쉬는 바리스타 투입 */
-    for (var r2 = 0; r2 < 4; r2++) {
-      var changed2 = false;
-      for (var dj = 0; dj < dates.length && !changed2; dj++) {
-        var d2 = dates[dj];
-        var cov = coverage(employees, out, d2, openAt(d2), closeEndOf(s, d2));
-        if (!cov.gaps.length) continue;
-        var g = cov.gaps[0];
-        var cEnd = closeEndOf(s, d2);
-        var cands2 = employees.filter(function (e) {
-          return e.barista && free(e, d2) && hours[e.id] + 8 <= maxH;
-        }).sort(function (x, y) { return hours[x.id] - hours[y.id]; });
-        if (!cands2.length) continue;
-        var pick = cands2[0];
-        var st = Math.max(openAt(d2), Math.floor(g.from / 60) * 60);
-        var en = Math.max(g.to, st + 540);
-        if (en > cEnd) en = cEnd;
-        /* 너무 짧게 잡히면 8시간 근무로 늘림 (마감 쪽 빈자리면 출근을 앞당김) */
-        if (en - st < 300) {
-          if (en >= cEnd) st = Math.max(openAt(d2), en - 540);
-          else en = Math.min(cEnd, st + 540);
-        }
-        assign(pick, d2, codeFromTimes(st, en));
-        changed2 = true;
-      }
-      if (!changed2) break;
-    }
-
-    /* 6) 마감 후 오픈(클로픈) 금지 — 고정 규칙으로 잡힌 근무는 옮기지 않고 경고 */
-    var clopen = [];
-    if (noClopen) {
+    /* 6) 마감 후 오픈(클로픈) 금지 — 고정 규칙으로 잡힌 근무는 옮기지 않음 */
+    function fixClopen() {
+      if (!noClopen) return;
       for (var i3 = 0; i3 < dates.length - 1; i3++) {
         (function (d, nd) {
           employees.forEach(function (e) {
-            var sh = parseShift(out[e.id][d]);
-            var ns = parseShift(out[e.id][nd]);
-            if (!sh || !ns || sh.type !== 'work' || ns.type !== 'work') return;
-            if (shiftKind(sh, closeEndOf(s, d), openAt(d)) !== 'close' || shiftKind(ns, closeEndOf(s, nd), openAt(nd)) !== 'open') return;
-            if (isPinned(e, nd)) { clopen.push({ date: nd, empId: e.id, name: e.name }); return; }
+            if (!isClopenAt(e, d, nd)) return;
+            if (isPinned(e, nd)) return;
+            /* 1) 다음 날(오픈)의 다른 바리스타와 교환 — 전날 마감한 사람은 빼야 새 클로픈이 안 생김 */
             var alt = employees.filter(function (o) {
               if (o.id === e.id) return false;
               if (isPinned(o, nd)) return false;
               if (!o.barista) return false;
+              if (kindOn(o, d) === 'close') return false;
               var os = parseShift(out[o.id][nd]);
               if (!os || os.type !== 'work') return false;
               var ko = shiftKind(os, closeEndOf(s, nd), openAt(nd));
               return ko === 'mid' || ko === 'close';
             });
-            if (alt.length) {
-              alt.sort(function (x, y) {
-                var kx = shiftKind(parseShift(out[x.id][nd]), closeEndOf(s, nd), openAt(nd)) === 'mid' ? 0 : 1;
-                var ky = shiftKind(parseShift(out[y.id][nd]), closeEndOf(s, nd), openAt(nd)) === 'mid' ? 0 : 1;
-                return (kx - ky) || (openCnt[x.id] - openCnt[y.id]);
-              });
-              var o = alt[0];
+            alt.sort(function (x, y) {
+              var kx = shiftKind(parseShift(out[x.id][nd]), closeEndOf(s, nd), openAt(nd)) === 'mid' ? 0 : 1;
+              var ky = shiftKind(parseShift(out[y.id][nd]), closeEndOf(s, nd), openAt(nd)) === 'mid' ? 0 : 1;
+              return (kx - ky) || (openCnt[x.id] - openCnt[y.id]);
+            });
+            /* 우선 배정 규칙을 깨지 않는 교환을 고름 */
+            var ruleBase = ruleMissCount();
+            for (var ai = 0; ai < alt.length; ai++) {
+              var o = alt[ai];
               var eCode = out[e.id][nd], oCode = out[o.id][nd];
               unassign(o, nd); unassign(e, nd);
               assign(o, nd, eCode);
               assign(e, nd, oCode);
-            } else {
-              clopen.push({ date: nd, empId: e.id, name: e.name });
+              if (ruleMissCount() <= ruleBase) return;
+              unassign(o, nd); unassign(e, nd);
+              assign(o, nd, oCode);
+              assign(e, nd, eCode);
+            }
+            /* 2) 전날(마감)을 다른 바리스타의 미들·오픈 근무와 교환 */
+            var gapBase = gapMin(d);
+            var cBase = clopenBaseAt(d, nd);
+            var alts2 = employees.filter(function (o) {
+              if (o.id === e.id) return false;
+              if (isPinned(o, d)) return false;
+              if (!o.barista) return false;
+              var ko = kindOn(o, d);
+              if (ko !== 'mid' && ko !== 'open') return false;
+              if (kindOn(o, nd) === 'open') return false;   /* 교환 뒤 그 사람이 클로픈이 되면 안 됨 */
+              return true;
+            }).sort(function (x, y) {
+              return (kindOn(x, d) === 'mid' ? 0 : 1) - (kindOn(y, d) === 'mid' ? 0 : 1);
+            });
+            for (var aj = 0; aj < alts2.length; aj++) {
+              var o2 = alts2[aj];
+              var c1 = out[e.id][d], c2 = out[o2.id][d];
+              unassign(o2, d); unassign(e, d);
+              assign(o2, d, c1);
+              assign(e, d, c2);
+              var ok = !isClopenAt(e, d, nd) && ruleMissCount() <= ruleBase &&
+                clopenBaseAt(d, nd) < cBase && gapMin(d) <= gapBase;
+              if (ok) return;
+              unassign(o2, d); unassign(e, d);
+              assign(o2, d, c2);
+              assign(e, d, c1);
             }
           });
         })(dates[i3], dates[i3 + 1]);
       }
     }
+    function isClopenAt(e, d, nd) {
+      var a = kindOn(e, d), b = kindOn(e, nd);
+      return a === 'close' && b === 'open';
+    }
+    function clopenBaseAt(d, nd) {
+      var n = 0;
+      employees.forEach(function (e) { if (isClopenAt(e, d, nd)) n++; });
+      return n;
+    }
+
+    /* 기간 안에서 가장 긴 주간 근로시간 / 정규 인력 근로시간 편차 (배분이 나빠지지 않게) */
+    function periodWeeks() { return weeksOf(dates[0], dates[dates.length - 1]); }
+    function weekMaxHours() {
+      var ws = periodWeeks(), mx = 0;
+      employees.forEach(function (e) {
+        ws.forEach(function (w) {
+          var h = 0;
+          w.dates.forEach(function (dd) {
+            var sh = parseShift(out[e.id][dd]);
+            if (sh && sh.type === 'work') h += sh.hours;
+          });
+          if (h > mx) mx = h;
+        });
+      });
+      return Math.round(mx * 10) / 10;
+    }
+    function hoursSpread() {
+      var min = Infinity, max = -Infinity;
+      employees.forEach(function (e) {
+        if ((e.portion || 1) < 1) return;
+        var h = 0;
+        dates.forEach(function (dd) {
+          var sh = parseShift(out[e.id][dd]);
+          if (sh && sh.type === 'work') h += sh.hours;
+        });
+        if (h < min) min = h;
+        if (h > max) max = h;
+      });
+      if (min === Infinity) return 0;
+      return Math.round((max - min) * 10) / 10;
+    }
+
+    /* 6-2) 시간대 연속성 보정 — 하루 안에서 역할을 맞바꿔 1일짜리 시간대를 2일 이상 블록으로 붙임
+       커버리지·클로픈·우선 규칙·주 52시간·근로시간 배분이 나빠지는 교환은 하지 않음 */
+    function settleContinuity() {
+      for (var rz = 0; rz < 10; rz++) {
+        var zNow = zigzagList();
+        if (!zNow.length) break;
+        var gapBase = {}, ruleBase = ruleMissCount(), clopenBase = clopenCount();
+        var spreadBase = hoursSpread(), weekBase = weekMaxHours();
+        dates.forEach(function (dd) { gapBase[dd] = gapMin(dd); });
+        var bestSwap = null;
+        dates.forEach(function (dd) {
+          var workers = employees.filter(function (e) {
+            var sh = parseShift(out[e.id][dd]);
+            return sh && sh.type === 'work';
+          });
+          for (var a = 0; a < workers.length; a++) {
+            for (var b = a + 1; b < workers.length; b++) {
+              var A = workers[a], B = workers[b];
+              if (isPinned(A, dd) || isPinned(B, dd)) continue;
+              var ca = out[A.id][dd], cb = out[B.id][dd];
+              if (!ca || !cb || ca === cb) continue;
+              var sa = parseShift(ca), sb = parseShift(cb);
+              if (!sa || !sb || Math.abs(sa.hours - sb.hours) > 0.51) continue;
+              if (kindOn(A, dd) === kindOn(B, dd)) continue;
+              out[A.id][dd] = cb; out[B.id][dd] = ca;
+              var z = zigzagList().length;
+              var ok = z < zNow.length && ruleMissCount() <= ruleBase &&
+                clopenCount() <= clopenBase && gapMin(dd) <= gapBase[dd] &&
+                hoursSpread() <= spreadBase && weekMaxHours() <= Math.max(weekBase, maxH);
+              out[A.id][dd] = ca; out[B.id][dd] = cb;
+              if (ok && (!bestSwap || z < bestSwap.z)) bestSwap = { A: A, B: B, d: dd, ca: ca, cb: cb, z: z };
+            }
+          }
+        });
+        if (!bestSwap) break;
+        out[bestSwap.A.id][bestSwap.d] = bestSwap.cb;
+        out[bestSwap.B.id][bestSwap.d] = bestSwap.ca;
+      }
+    }
+
+    fillCoverage();
+    fixClopen();
+    settleContinuity();
+    fixClopen();                                  /* 연속성 보정 뒤 남은 클로픈 정리 */
 
     /* 7) 최종 검증 */
     var warn = [];
+    var clopen = [];
+    if (noClopen) {
+      for (var cf = 0; cf < dates.length - 1; cf++) {
+        (function (d, nd) {
+          employees.forEach(function (e) {
+            if (kindOn(e, d) === 'close' && kindOn(e, nd) === 'open') clopen.push({ date: nd, empId: e.id, name: e.name });
+          });
+        })(dates[cf], dates[cf + 1]);
+      }
+    }
     dates.forEach(function (d) {
       var cov2 = coverage(employees, out, d, openAt(d), closeEndOf(s, d));
       cov2.gaps.forEach(function (g2) {
@@ -653,7 +890,7 @@
     });
     ruleNotes.forEach(function (n) { warn.push(n); });
 
-    return { sched: out, warnings: warn, ruleCount: rules.length };
+    return { sched: out, warnings: warn, ruleCount: rules.length, zigzags: zigzagList() };
   }
 
   /* ---------------- 엑셀 ---------------- */
@@ -950,7 +1187,7 @@
     toMin: toMin, fmtHM: fmtHM, hmShort: hmShort, codeFromTimes: codeFromTimes, parseShift: parseShift,
     shiftKind: shiftKind, closeEndOf: closeEndOf, closeAtOf: closeAtOf, openAtOf: openAtOf, PRESETS: PRESETS, normalizeCode: normalizeCode,
     dayStaff: dayStaff, dayHours: dayHours, coverage: coverage, statsFor: statsFor, weeklyHours: weeklyHours,
-    autoAssign: autoAssign, mix: mix,
+    autoAssign: autoAssign, mix: mix, zigzags: zigzags,
     defaultRules: defaultRules, ruleOn: ruleOn, ruleDaysMatch: ruleDaysMatch, ruleEmpMatch: ruleEmpMatch,
     ruleMatches: ruleMatches, ruleTargetLabel: ruleTargetLabel, ruleLabel: ruleLabel,
     RULE_DAYS: RULE_DAYS, RULE_SLOTS: RULE_SLOTS, RULE_STRENGTH: RULE_STRENGTH,

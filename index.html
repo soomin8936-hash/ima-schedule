@@ -423,7 +423,7 @@ body.locked .mut{opacity:.45;pointer-events:none}
 <div class="toast" id="toast"></div>
 
 <script src="xlsx.full.min.js"></script>
-<script src="core.js?v=3"></script>
+<script src="core.js?v=4"></script>
 <script src="webcore.js"></script>
 <script>
 (function () {
@@ -1114,6 +1114,17 @@ body.locked .mut{opacity:.45;pointer-events:none}
       }).join('') + '</ul>';
     } else {
       out += '<div class="hint" style="margin-top:6px">규칙 위반 없이 배정했어요.</div>';
+    }
+    var zz = res.zigzags || [];
+    if (zz.length) {
+      var ztxt = zz.slice(0, 4).map(function (z) {
+        var e = empById(z.empId);
+        return C.monthDay(z.date) + ' ' + esc(e ? (e.nick || e.name) : z.name) +
+          ' ' + ({ open: '오픈', mid: '미들', close: '마감' }[z.kind] || '');
+      }).join(', ');
+      out += '<div class="hint" style="margin-top:6px">시간대가 하루만 이어지는 근무: ' + ztxt +
+        (zz.length > 4 ? ' 외 ' + (zz.length - 4) + '건' : '') +
+        ' · 규칙·인원·휴무 때문에 어쩔 수 없는 날이에요.</div>';
     }
     $('#autoResult').innerHTML = out;
     toast('자동 배정 완료 · 경고 ' + res.warnings.length + '건');
