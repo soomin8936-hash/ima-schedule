@@ -423,7 +423,7 @@ body.locked .mut{opacity:.45;pointer-events:none}
 <div class="toast" id="toast"></div>
 
 <script src="xlsx.full.min.js"></script>
-<script src="core.js?v=4"></script>
+<script src="core.js?v=5"></script>
 <script src="webcore.js"></script>
 <script>
 (function () {
@@ -549,6 +549,15 @@ body.locked .mut{opacity:.45;pointer-events:none}
   }
   function getCode(id, date) { return (S.sched[id] || {})[date] || ''; }
   function saveSettings() { store.set('settings', S.settings); markDirty(); }
+
+  /* 배정 규칙 스위치 — 보기 전용이면 막고, 관리자면 저장 + 구글 시트 동기화 */
+  function setSetting(key, val) {
+    if (!key) return false;
+    if (guard()) return false;
+    S.settings[key] = val;
+    saveSettings();
+    return true;
+  }
 
   /* ---------------- 기간 ---------------- */
   function weekOf(anchor) { var st = C.weekStartOf(anchor); return { start: st, dates: C.weekDates(st) }; }
@@ -780,6 +789,8 @@ body.locked .mut{opacity:.45;pointer-events:none}
     h += swHTML('noClopen', '마감 후 오픈 금지', '전날 마감한 사람은 다음 날 오픈에 넣지 않아요', s.noClopen !== false);
     h += swHTML('baristaCover', '바리스타 이상 최소 1인', '운영 시간대마다 바리스타 이상을 채워요', s.baristaCover !== false);
     h += swHTML('fixedReflect', 'AR·TM 고정 시간 반영', '유니 7~14 · 빈 7:30~13:30 · 희 17~21', s.fixedReflect !== false);
+    h += swHTML('keepShiftStreak', '같은 시간대 최소 2일 연속', '휴무 전날 오픈·미들→오픈 전환 외엔 최소 2일 이어지게 배정해요', s.keepShiftStreak !== false);
+    h += swHTML('avoidSingleWorkDay', '징검다리 근무 지양', '휴무-근무-휴무처럼 하루만 일하고 다시 쉬는 배치를 피해요', s.avoidSingleWorkDay !== false);
     h += '</div></div>';
 
     h += '<div class="card"><div class="card-h"><h2>배정 인원 · 시간</h2></div><div class="card-b">';
@@ -851,9 +862,7 @@ body.locked .mut{opacity:.45;pointer-events:none}
       inp.addEventListener('change', function () {
         var key = inp.getAttribute('data-set');
         if (!key) return;
-        if (guard()) { inp.checked = !inp.checked; return; }
-        S.settings[key] = inp.checked;
-        saveSettings();
+        if (!setSetting(key, inp.checked)) inp.checked = !inp.checked;
       });
     });
     $$('#v-auto .tgl input[data-rule-on]').forEach(function (inp) {
@@ -1124,6 +1133,16 @@ body.locked .mut{opacity:.45;pointer-events:none}
       }).join(', ');
       out += '<div class="hint" style="margin-top:6px">시간대가 하루만 이어지는 근무: ' + ztxt +
         (zz.length > 4 ? ' 외 ' + (zz.length - 4) + '건' : '') +
+        ' · 규칙·인원·휴무 때문에 어쩔 수 없는 날이에요.</div>';
+    }
+    var iso = res.isolated || [];
+    if (iso.length) {
+      var itxt = iso.slice(0, 4).map(function (z) {
+        var e = empById(z.empId);
+        return C.monthDay(z.date) + ' ' + esc(e ? (e.nick || e.name) : z.name);
+      }).join(' · ');
+      out += '<div class="hint" style="margin-top:6px">휴무-근무-휴무 징검다리: ' + itxt +
+        (iso.length > 4 ? ' 외 ' + (iso.length - 4) + '건' : '') +
         ' · 규칙·인원·휴무 때문에 어쩔 수 없는 날이에요.</div>';
     }
     $('#autoResult').innerHTML = out;
@@ -1770,7 +1789,11 @@ body.locked .mut{opacity:.45;pointer-events:none}
     state: function () { return snapshot(); },
     apply: function (data) { return applyServerState(data); },
     setSyncUrl: function (u) { setSyncUrl(u); },
-    syncUrl: function () { return SYNC.url; }
+    syncUrl: function () { return SYNC.url; },
+    setSetting: function (k, v) { return setSetting(k, v); },
+    showTab: function (t) { S.tab = t; render(); },
+    autoResult: function () { return $('#autoResult') ? $('#autoResult').innerHTML : ''; },
+    runAuto: function () { runAuto(); return $('#autoResult') ? $('#autoResult').innerHTML : ''; }
   };
 
   boot();
