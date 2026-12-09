@@ -220,6 +220,19 @@ select.inp{appearance:none;background-image:linear-gradient(45deg,transparent 50
 .chip.on{background:var(--espresso);border-color:var(--espresso);color:var(--crema)}
 @media (prefers-color-scheme: dark){ .chip.on{background:var(--amber);border-color:var(--amber);color:#1A1208} }
 
+/* ---------- 휴무·휴가·특이사항 ---------- */
+.card.tight .card-b{padding-top:10px}
+.req-chip{display:inline-flex;align-items:center;gap:6px;padding:4px 4px 4px 10px;cursor:default}
+.req-chip .req-t{white-space:nowrap}
+.req-x{
+  width:26px;height:26px;border:0;border-radius:50%;padding:0;flex:none;
+  background:var(--berry-soft);color:var(--berry);font-family:inherit;font-size:11px;font-weight:800;line-height:1;
+  display:grid;place-items:center;
+}
+.req-x:active{transform:scale(.92)}
+.req-x.mut{opacity:.45;pointer-events:none}
+.req-note{margin-top:9px;font-size:11px;font-weight:700;color:var(--leaf);line-height:1.45}
+
 /* ---------- 배정 규칙 ---------- */
 .rule-list{display:flex;flex-direction:column}
 .rule{display:flex;align-items:center;gap:9px;padding:10px 0;border-bottom:1px solid var(--line-2)}
@@ -451,7 +464,7 @@ body.locked .mut{opacity:.45;pointer-events:none}
     return true;
   }
 
-  var S = { emps: [], sched: {}, sales: {}, settings: null, rules: [], tab: 'roster', selDay: null, undo: null };
+  var S = { emps: [], sched: {}, sales: {}, settings: null, rules: [], tab: 'roster', selDay: null, undo: null, reqEmp: null, reqDate: null, reqNote: '' };
   var TODAY = C.ymd(new Date());
 
   /* ---------------- 저장/불러오기 ---------------- */
@@ -564,6 +577,8 @@ body.locked .mut{opacity:.45;pointer-events:none}
     clearTimeout(t._t); t._t = setTimeout(function () { t.classList.remove('on'); }, 2400);
   }
   function empById(id) { for (var i = 0; i < S.emps.length; i++) if (S.emps[i].id === id) return S.emps[i]; return null; }
+  /* 보기 전용(잠금) 상태인지 — 웹 버전은 관리자가 풀어야 수정돼요 */
+  function locked() { return !ADMIN; }
   function portionLabel(e) { return (e.portion % 1 === 0 ? e.portion.toFixed(0) : String(e.portion)) + '인분'; }
   function fixedLabel(e) {
     if (!e.fixed || !e.fixed.start) return '';
@@ -651,6 +666,9 @@ body.locked .mut{opacity:.45;pointer-events:none}
       '<span style="margin-left:auto;font-weight:700;color:var(--ink-2)">기본 9시간 체류(휴게 1시간) = 8시간 근무 · 마감은 8시간 30분</span>' +
       '</div></div>';
 
+    /* 휴무 · 휴가 · 특이사항 — 근무표 바로 아래에서 넣고 지워요 */
+    html += reqCardHTML('rq');
+
     /* 일별 요약 카드 */
     html += '<div class="daycards" id="dayCards">';
     dates.forEach(function (d) {
@@ -684,7 +702,7 @@ body.locked .mut{opacity:.45;pointer-events:none}
     $$('.daycard').forEach(function (card) {
       card.addEventListener('click', function (ev) {
         if (ev.target.closest('input')) return;
-        S.selDay = card.getAttribute('data-day');
+        S.selDay = card.getAttribute('data-day'); S.reqDate = null;
         renderRoster();
       });
     });
@@ -693,6 +711,7 @@ body.locked .mut{opacity:.45;pointer-events:none}
         openCellSheet(b.getAttribute('data-emp'), b.getAttribute('data-date'));
       });
     });
+    wireReq('rq', '#v-roster');
   }
 
   function cellHTML(e, d) {
@@ -754,15 +773,6 @@ body.locked .mut{opacity:.45;pointer-events:none}
   function renderAuto() {
     var s = S.settings;
     var wk = weekOf(s.anchor);
-    var reqs = [];
-    wk.dates.forEach(function (d) {
-      S.emps.forEach(function (e) {
-        var sh = C.parseShift(getCode(e.id, d));
-        if (sh && (sh.type === 'off' || sh.type === 'vac')) {
-          reqs.push({ date: d, id: e.id, name: e.nick || e.name, type: sh.type === 'off' ? '휴무' : '휴가' });
-        }
-      });
-    });
 
     var h = '';
     h += '<div class="card"><div class="card-h"><h2>배정 규칙</h2><span class="sub">' + C.monthDay(wk.dates[0]) + '~' + C.monthDay(wk.dates[6]) + ' 기준</span></div><div class="card-b" style="padding-top:4px">';
@@ -814,23 +824,7 @@ body.locked .mut{opacity:.45;pointer-events:none}
     h += '<div class="hint" style="margin-top:8px">예를 들어 <b>점장 · 평일 · 오픈 · 가능하면(우선)</b>이면 점장이 평일에 근무할 때 오픈을 먼저 맡아요. <b>고정(반드시)</b>로 두면 그 요일·시간대에 먼저 넣고, 휴무·휴가인 날은 건너뛰어요.</div>';
     h += '</div></div>';
 
-    h += '<div class="card"><div class="card-h"><h2>휴무 · 휴가 신청</h2><span class="sub">' + reqs.length + '건</span></div><div class="card-b">';
-    if (reqs.length) {
-      h += '<div class="chips" id="reqList">' + reqs.map(function (r) {
-        return '<span class="chip small">' + C.monthDay(r.date) + ' ' + C.DOW[C.dowOf(r.date)] + ' · ' + esc(r.name) + ' ' + r.type + '</span>';
-      }).join('') + '</div>';
-    } else {
-      h += '<div class="hint">이번 주에 등록된 휴무·휴가가 없어요. 근무표에서 셀을 탭해 휴무·휴가로 바꾸면 신청으로 잡혀요.</div>';
-    }
-    h += '<div class="row2" style="margin-top:12px">' +
-      '<label class="field" style="margin:0"><span class="lab">직원</span><select class="inp" id="reqEmp">' +
-      S.emps.map(function (e) { return '<option value="' + e.id + '">' + esc(e.nick || e.name) + ' (' + esc(e.name) + ')</option>'; }).join('') +
-      '</select></label>' +
-      '<label class="field" style="margin:0"><span class="lab">날짜</span><select class="inp" id="reqDate">' +
-      wk.dates.map(function (d) { return '<option value="' + d + '">' + C.monthDay(d) + ' (' + C.dowName(d) + ')</option>'; }).join('') +
-      '</select></label></div>' +
-      '<div class="row2" style="margin-top:8px"><button class="btn ghost-b" id="reqOff">휴무 추가</button><button class="btn ghost-b" id="reqVac">휴가 추가</button></div>';
-    h += '</div></div>';
+    h += reqCardHTML('req');
 
     h += '<div class="card"><div class="card-b">';
     h += '<button class="btn" id="runAuto">이번 주 스케줄 자동 배정</button>';
@@ -845,7 +839,8 @@ body.locked .mut{opacity:.45;pointer-events:none}
       $$('#v-auto input[data-set]').forEach(function (el) { el.disabled = true; });
       $$('#v-auto select[data-set]').forEach(function (el) { el.disabled = true; });
       $$('#v-auto input[data-rule-on]').forEach(function (el) { el.disabled = true; });
-      ['#addRule', '#reqOff', '#reqVac', '#runAuto', '#undoAuto', '#reqEmp', '#reqDate'].forEach(function (sel) {
+      ['#addRule', '#reqOff', '#reqVac', '#runAuto', '#undoAuto', '#reqEmp', '#reqDate',
+        '#rqOff', '#rqVac', '#rqEmp', '#rqDate'].forEach(function (sel) {
         var el = $(sel); if (el) el.classList.add('mut');
       });
       $$('#v-auto [data-rule]').forEach(function (el) { el.classList.add('mut'); });
@@ -900,8 +895,7 @@ body.locked .mut{opacity:.45;pointer-events:none}
         saveSettings();
       });
     });
-    $('#reqOff').addEventListener('click', function () { addRequest('휴무'); });
-    $('#reqVac').addEventListener('click', function () { addRequest('휴가'); });
+    wireReq('req', '#v-auto');
     $('#runAuto').addEventListener('click', runAuto);
     if ($('#undoAuto')) $('#undoAuto').addEventListener('click', undoAuto);
   }
@@ -974,12 +968,129 @@ body.locked .mut{opacity:.45;pointer-events:none}
     }
   }
 
-  function addRequest(type) {
-    if (guard()) return;
-    var id = $('#reqEmp').value, d = $('#reqDate').value;
-    setCode(id, d, type);
-    toast(C.monthDay(d) + ' ' + (empById(id).nick || empById(id).name) + ' ' + type + ' 신청을 넣었어요');
-    renderAuto();
+  /* ---------------- 휴무 · 휴가 · 특이사항 ---------------- */
+  /* 이번 주에 근무가 아닌 칸(휴무·휴가·직접 적은 특이사항)을 모아요 */
+  function weekReqs() {
+    var wk = weekOf(S.settings.anchor), out = [];
+    wk.dates.forEach(function (d) {
+      S.emps.forEach(function (e) {
+        var sh = C.parseShift(getCode(e.id, d));
+        if (!sh || sh.type === 'work') return;
+        out.push({
+          date: d, id: e.id, name: e.nick || e.name, kind: sh.type,
+          label: sh.type === 'off' ? '휴무' : sh.type === 'vac' ? '휴가' : sh.raw
+        });
+      });
+    });
+    return out;
+  }
+
+  function reqDefaultEmp() {
+    if (S.reqEmp && empById(S.reqEmp)) return S.reqEmp;
+    return S.emps.length ? S.emps[0].id : '';
+  }
+
+  /* 기본 날짜 = 보고 있는 날(오늘/고른 날). 예전에는 늘 월요일로 잡혀 엉뚱한 날에 등록됐어요. */
+  function reqDefaultDate(wk) {
+    if (S.reqDate && wk.dates.indexOf(S.reqDate) >= 0) return S.reqDate;
+    if (S.selDay && wk.dates.indexOf(S.selDay) >= 0) return S.selDay;
+    return wk.dates.indexOf(TODAY) >= 0 ? TODAY : wk.dates[0];
+  }
+
+  function reqCardHTML(prefix) {
+    var wk = weekOf(S.settings.anchor);
+    var reqs = weekReqs();
+    var defEmp = reqDefaultEmp(), defDate = reqDefaultDate(wk);
+    var mut = locked() ? ' mut' : '';
+    var h = '<div class="card tight"><div class="card-h"><h2>휴무 · 휴가 · 특이사항</h2>' +
+      '<span class="sub">이번 주 ' + reqs.length + '건</span></div><div class="card-b">';
+    if (reqs.length) {
+      h += '<div class="chips" id="' + prefix + 'List">' + reqs.map(function (r) {
+        var what = C.monthDay(r.date) + ' ' + C.DOW[C.dowOf(r.date)] + ' · ' + r.name + ' ' + r.label;
+        return '<span class="chip small req-chip"><span class="req-t">' +
+          C.monthDay(r.date) + ' ' + C.DOW[C.dowOf(r.date)] + ' · ' + esc(r.name) + ' ' + esc(r.label) +
+          '</span><button type="button" class="req-x' + mut + '" data-req-del="' + r.id + '" data-req-date="' + r.date +
+          '" aria-label="' + esc(what) + ' 삭제" title="삭제">✕</button></span>';
+      }).join('') + '</div>';
+    } else {
+      h += '<div class="hint">이번 주에 등록된 휴무·휴가·특이사항이 없어요. 아래에서 직원과 날짜를 고르면 근무표 칸에 바로 들어가요.</div>';
+    }
+    h += '<div class="row2" style="margin-top:' + (reqs.length ? '11px' : '9px') + '">' +
+      '<label class="field" style="margin:0"><span class="lab">직원</span><select class="inp' + mut + '" id="' + prefix + 'Emp">' +
+      S.emps.map(function (e) {
+        return '<option value="' + e.id + '"' + (e.id === defEmp ? ' selected' : '') + '>' +
+          esc(e.nick || e.name) + ' (' + esc(e.name) + ')</option>';
+      }).join('') + '</select></label>' +
+      '<label class="field" style="margin:0"><span class="lab">날짜</span><select class="inp' + mut + '" id="' + prefix + 'Date">' +
+      wk.dates.map(function (d) {
+        return '<option value="' + d + '"' + (d === defDate ? ' selected' : '') + '>' +
+          C.monthDay(d) + ' (' + C.dowName(d) + ')</option>';
+      }).join('') + '</select></label></div>';
+    h += '<div class="row2" style="margin-top:8px">' +
+      '<button type="button" class="btn ghost-b' + mut + '" id="' + prefix + 'Off">휴무 추가</button>' +
+      '<button type="button" class="btn ghost-b' + mut + '" id="' + prefix + 'Vac">휴가 추가</button></div>';
+    if (S.reqNote) h += '<div class="req-note">✓ ' + esc(S.reqNote) + '</div>';
+    if (locked()) h += '<div class="lock-note" style="margin:10px 0 0">🔒 보기 전용 — 휴무·휴가를 넣거나 지우려면 오른쪽 위 ‘관리자’에서 PIN을 넣어 주세요</div>';
+    h += '<div class="hint" style="margin-top:8px">추가하면 근무표 칸에 바로 들어가고, 칩 오른쪽 ✕를 누르면 그 칸이 바로 비워져요.</div>';
+    h += '</div></div>';
+    return h;
+  }
+
+  /* 자동 배정 되돌리기(S.undo)에도 같은 칸을 맞춰 둬요 — 휴무를 넣은 뒤 되돌려도 신청이 살아 있게 */
+  function patchUndo(id, date, code) {
+    if (!S.undo) return;
+    S.undo[id] = S.undo[id] || {};
+    if (code) S.undo[id][date] = code; else delete S.undo[id][date];
+  }
+
+  /* type이 비면 그 칸을 지워요 */
+  function applyRequest(id, date, type) {
+    var e = empById(id);
+    if (!e || !date) { toast('직원과 날짜를 골라 주세요'); return false; }
+    var prev = getCode(id, date);
+    if (!type && !prev) { render(); return false; }
+    setCode(id, date, type);
+    patchUndo(id, date, type);
+    S.reqEmp = id; S.reqDate = date;
+    var who = e.nick || e.name;
+    if (type) {
+      S.reqNote = C.monthDay(date) + ' (' + C.dowName(date) + ') ' + who + ' ' + type +
+        (prev && prev !== type ? ' · 원래 ' + prev : '') + ' → 근무표 ' + C.monthDay(date) + ' 칸에 바로 들어갔어요';
+      toast(C.monthDay(date) + ' ' + who + ' ' + type + ' 넣었어요');
+    } else {
+      S.reqNote = C.monthDay(date) + ' (' + C.dowName(date) + ') ' + who + ' ' + prev + ' 삭제 → 칸을 비웠어요';
+      toast(C.monthDay(date) + ' ' + who + ' ' + prev + ' 기록을 지웠어요');
+    }
+    render();
+    return true;
+  }
+
+  function addOrDel(id, date, type) {
+    if (guard()) return false;
+    return applyRequest(id, date, type);
+  }
+
+  function addRequest(prefix, type) {
+    var empSel = $('#' + prefix + 'Emp'), dateSel = $('#' + prefix + 'Date');
+    return addOrDel(empSel ? empSel.value : '', dateSel ? dateSel.value : '', type);
+  }
+
+  function delRequest(id, date) {
+    return addOrDel(id, date, '');
+  }
+
+  function wireReq(prefix, viewSel) {
+    var off = $('#' + prefix + 'Off'), vac = $('#' + prefix + 'Vac');
+    if (off) off.addEventListener('click', function () { addRequest(prefix, '휴무'); });
+    if (vac) vac.addEventListener('click', function () { addRequest(prefix, '휴가'); });
+    var empSel = $('#' + prefix + 'Emp'), dateSel = $('#' + prefix + 'Date');
+    if (empSel) empSel.addEventListener('change', function () { S.reqEmp = empSel.value; });
+    if (dateSel) dateSel.addEventListener('change', function () { S.reqDate = dateSel.value; });
+    $$(viewSel + ' [data-req-del]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        delRequest(b.getAttribute('data-req-del'), b.getAttribute('data-req-date'));
+      });
+    });
   }
 
   function runAuto() {
@@ -995,7 +1106,8 @@ body.locked .mut{opacity:.45;pointer-events:none}
     var total = 0;
     wk.dates.forEach(function (d) { total += C.dayStaff(S.emps, S.sched, d); });
     var out = '<div class="ok-line">✓ ' + C.monthDay(wk.dates[0]) + '~' + C.monthDay(wk.dates[6]) + ' 배정 완료' +
-      (res.ruleCount ? ' · 규칙 ' + res.ruleCount + '건 반영' : '') + '</div>';
+      (res.ruleCount ? ' · 규칙 ' + res.ruleCount + '건 반영' : '') +
+      (weekReqs().length ? ' · 휴무·휴가 ' + weekReqs().length + '건 그대로 유지' : '') + '</div>';
     if (res.warnings.length) {
       out += '<ul class="warn-list" style="margin-top:7px">' + res.warnings.slice(0, 8).map(function (w) {
         return '<li>· ' + esc(w.msg) + '</li>';
@@ -1357,17 +1469,17 @@ body.locked .mut{opacity:.45;pointer-events:none}
       b.addEventListener('click', function () {
         S.settings.mode = b.getAttribute('data-mode');
         saveSettings();
-        S.selDay = null;
+        S.selDay = null; S.reqDate = null;
         render();
       });
     });
     $('#prev').addEventListener('click', function () {
       S.settings.anchor = C.addDays(S.settings.anchor, -7);
-      saveSettings(); S.selDay = null; render();
+      saveSettings(); S.selDay = null; S.reqDate = null; render();
     });
     $('#next').addEventListener('click', function () {
       S.settings.anchor = C.addDays(S.settings.anchor, 7);
-      saveSettings(); S.selDay = null; render();
+      saveSettings(); S.selDay = null; S.reqDate = null; render();
     });
     $('#btnToday').addEventListener('click', function () {
       S.settings.anchor = TODAY;
@@ -1642,6 +1754,8 @@ body.locked .mut{opacity:.45;pointer-events:none}
     lock: function () { ADMIN = false; render(); },
     setCode: function (id, d, c) { setCode(id, d, c); },
     getCode: function (id, d) { return getCode(id, d); },
+    requestAdd: function (id, d, type) { return addOrDel(id, d, type); },
+    requestDel: function (id, d) { return addOrDel(id, d, ''); },
     state: function () { return snapshot(); },
     apply: function (data) { return applyServerState(data); },
     setSyncUrl: function (u) { setSyncUrl(u); },

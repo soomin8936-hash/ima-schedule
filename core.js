@@ -324,11 +324,11 @@
       hours[e.id] = 0; weekendCnt[e.id] = 0; closeCnt[e.id] = 0; openCnt[e.id] = 0;
     });
 
-    /* 1) 근무 코드 비우기 — 휴무/휴가 신청은 유지 */
+    /* 1) 근무 코드 비우기 — 휴무·휴가·특이사항(직접 적은 칸)은 그대로 유지 */
     dates.forEach(function (d) {
       employees.forEach(function (e) {
         var sh = parseShift(out[e.id][d]);
-        if (sh && (sh.type === 'off' || sh.type === 'vac')) return;
+        if (sh && sh.type !== 'work') return;
         delete out[e.id][d];
       });
     });
@@ -396,7 +396,7 @@
     dates.forEach(function (d) {
       employees.forEach(function (e) {
         var cur = parseShift(out[e.id][d]);
-        if (cur && (cur.type === 'off' || cur.type === 'vac')) return;
+        if (cur && cur.type !== 'work') return;
         var slots = [];
         ['open', 'mid', 'close'].forEach(function (sl) { if (ruleOf(e, d, sl, 'require')) slots.push(sl); });
         if (!slots.length) return;
