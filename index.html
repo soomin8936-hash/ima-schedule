@@ -131,10 +131,11 @@ td.dcell.today{background:color-mix(in srgb, var(--amber-soft) 45%, transparent)
 .cell i{font-style:normal;font-family:"JetBrains Mono",ui-monospace,monospace;font-size:9px;color:var(--muted)}
 .cell .tag{font-size:9.5px;font-weight:800;letter-spacing:-.02em;line-height:1.15;max-width:60px;overflow:hidden}
 .cell .ghost{color:var(--line);font-size:14px;font-weight:700}
-.cell.k-open{background:var(--open-bg)} .cell.k-open b{color:var(--open-fg)} .cell.k-open i{color:var(--open-fg);opacity:.7}
-.cell.k-close{background:var(--close-bg)} .cell.k-close b{color:var(--close-fg)} .cell.k-close i{color:var(--close-fg);opacity:.72}
-.cell.k-close .tag{color:var(--close-fg)}
-.cell.k-off .tag{color:var(--muted);background:transparent;border:1px dashed var(--line);border-radius:5px;padding:2px 4px}
+.cell.k-open{background:var(--c-open-bg,var(--open-bg))} .cell.k-open b{color:var(--c-open-fg,var(--open-fg))} .cell.k-open i{color:var(--c-open-fg,var(--open-fg));opacity:.7}
+.cell.k-close{background:var(--c-close-bg,var(--close-bg))} .cell.k-close b{color:var(--c-close-fg,var(--close-fg))} .cell.k-close i{color:var(--c-close-fg,var(--close-fg));opacity:.72}
+.cell.k-close .tag{color:var(--c-close-fg,var(--close-fg))}
+.cell.k-off{background:var(--c-off-bg,transparent)}
+.cell.k-off .tag{color:var(--c-off-fg,var(--muted));background:transparent;border:1px dashed var(--c-off-line,var(--line));border-radius:5px;padding:2px 4px}
 .cell.k-vac{background:var(--vac-bg)} .cell.k-vac .tag{color:var(--vac-fg)}
 .cell.k-etc .tag{color:var(--leaf)}
 .cell:active{filter:brightness(.96)}
@@ -143,6 +144,31 @@ td.hrs.over{color:var(--berry);font-weight:700}
 .tbl-foot{display:flex;align-items:center;gap:10px;padding:9px 14px;border-top:1px solid var(--line);background:var(--paper-2);border-radius:0 0 16px 16px;font-size:10.5px;color:var(--muted);flex-wrap:wrap}
 .lg{display:inline-flex;align-items:center;gap:4px;font-size:10px;color:var(--muted)}
 .lg i{width:9px;height:9px;border-radius:3px;display:inline-block}
+.color-btn{border:1px solid var(--line);background:var(--paper);border-radius:8px;padding:3px 9px;
+  font-size:10px;font-weight:800;color:var(--ink-2);white-space:nowrap}
+.color-btn:active{transform:scale(.97)}
+.dc-row b.lack{color:var(--berry)}
+/* 셀 색상 설정 시트 */
+.cc-prev{display:flex;align-items:center;gap:8px;margin:2px 0 4px;padding:10px;border-radius:12px;
+  background:var(--paper-2);border:1px solid var(--line)}
+.cc-prev .cell{width:62px;height:46px;border-radius:8px;flex:none}
+.cc-prev-tip{margin-left:auto;font-size:10px;color:var(--muted);font-weight:600;text-align:right;line-height:1.35}
+.cc-block{padding:11px 0;border-top:1px solid var(--line-2)}
+.cc-head{display:flex;align-items:center;gap:8px;margin-bottom:7px}
+.cc-name{font-size:12px;font-weight:800}
+.cc-now{margin-left:auto;font-family:"JetBrains Mono",ui-monospace,monospace;font-size:10px;color:var(--muted)}
+.cc-sw{display:flex;gap:7px;flex-wrap:wrap}
+.cc-dot{width:34px;height:34px;border-radius:10px;border:1px solid var(--line);font-size:12px;font-weight:800;
+  line-height:1;display:grid;place-items:center;padding:0}
+.cc-dot.on{box-shadow:0 0 0 2px var(--amber);border-color:var(--amber)}
+.cc-acts{display:flex;align-items:center;gap:8px;margin-top:9px}
+.cc-pick{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--line);background:var(--paper);
+  border-radius:9px;padding:5px 10px;font-size:11px;font-weight:700;color:var(--ink-2)}
+.cc-pick input[type=color]{width:26px;height:26px;border:0;padding:0;background:transparent}
+.cc-reset{border:1px solid var(--line);background:var(--paper);border-radius:9px;padding:7px 10px;
+  font-size:11px;font-weight:700;color:var(--muted)}
+.cc-reset:disabled{opacity:.45}
+.cc-all{margin-top:14px}
 
 /* ---------- day cards ---------- */
 .daycards{display:flex;gap:8px;overflow-x:auto;-webkit-overflow-scrolling:touch;padding:0 0 2px;margin-bottom:12px}
@@ -436,7 +462,7 @@ body.locked .mut{opacity:.45;pointer-events:none}
 <div class="toast" id="toast"></div>
 
 <script src="xlsx.full.min.js"></script>
-<script src="core.js?v=6"></script>
+<script src="core.js?v=7"></script>
 <script src="webcore.js"></script>
 <script>
 (function () {
@@ -561,6 +587,117 @@ body.locked .mut{opacity:.45;pointer-events:none}
     markDirty();
   }
   function getCode(id, date) { return (S.sched[id] || {})[date] || ''; }
+  /* ---------------- 셀 색상 설정 ---------------- */
+  /* 오픈·마감·휴무 칸 색을 골라 settings.cellColors 에 저장해요.
+     배경만 고르면 글자색은 명암에 맞춰 자동으로 정해져요. */
+  var CC_NAME = { open: '오픈', close: '마감', off: '휴무' };
+  function cellColors() { return S.settings.cellColors || {}; }
+  function colorOf(kind) { return C.hexOf(cellColors()[kind]); }
+  function canColor() {
+    if (typeof guard === 'function') return !guard();   /* 웹 버전은 관리자만 */
+    return !locked();
+  }
+  function saveCellColor(kind, hex) {
+    if (!canColor()) return false;
+    var v = C.hexOf(hex);
+    var cc = C.mix({}, cellColors());
+    if (v) cc[kind] = v; else delete cc[kind];
+    S.settings.cellColors = cc;
+    saveSettings();
+    return true;
+  }
+  function resetCellColors(kind) {
+    if (!canColor()) return false;
+    if (!kind) { S.settings.cellColors = {}; saveSettings(); return true; }
+    var cc = C.mix({}, cellColors());
+    delete cc[kind];
+    S.settings.cellColors = cc;
+    saveSettings();
+    return true;
+  }
+  function colorSheetHTML() {
+    var h = '<div class="sh-head"><div><div class="sh-title">셀 색상</div>' +
+      '<div class="sh-sub">오픈·마감·휴무 칸 색을 골라요 · 글자색은 배경에 맞춰 자동</div></div>' +
+      '<button class="x" id="shClose">✕</button></div>';
+    h += '<div class="cc-prev" id="ccPrev" style="' + C.cellColorStyle(S.settings) + '">' +
+      '<div class="cell k-open"><b>07</b><i>21:30</i></div>' +
+      '<div class="cell k-close"><b>12</b><i>21:30</i></div>' +
+      '<div class="cell k-off"><span class="tag">휴무</span></div>' +
+      '<div class="cc-prev-tip">고른 색이<br>이렇게 보여요</div></div>';
+    C.COLOR_KINDS.forEach(function (k) {
+      var cur = colorOf(k);
+      h += '<div class="cc-block"><div class="cc-head"><span class="cc-name">' + CC_NAME[k] + '</span>' +
+        '<span class="cc-now cc-now-' + k + '">' + (cur || '기본') + '</span></div><div class="cc-sw">';
+      C.COLOR_PRESETS[k].forEach(function (hex) {
+        h += '<button class="cc-dot' + (cur === hex ? ' on' : '') + '" data-cc-set="' + k + '" data-hex="' + hex +
+          '" style="background:' + hex + ';color:' + C.autoFg(hex) + '">' + (cur === hex ? '✓' : '') + '</button>';
+      });
+      h += '</div><div class="cc-acts">' +
+        '<label class="cc-pick"><input type="color" data-cc-input="' + k + '" value="' + (cur || C.COLOR_PRESETS[k][0]) + '">직접 고르기</label>' +
+        '<button class="cc-reset" data-cc-reset="' + k + '"' + (cur ? '' : ' disabled') + '>기본값</button>' +
+        '</div></div>';
+    });
+    h += '<button class="btn ghost-b cc-all" id="ccResetAll">기본값으로 되돌리기</button>';
+    h += '<div class="hint" style="margin-top:8px">휴무는 색을 고르지 않으면 지금처럼 점선으로 보여요. 고른 색은 이 기기에 저장돼 새로고침해도 그대로예요.</div>';
+    return h;
+  }
+  /* 시트를 다시 만들지 않고 미리보기·체크 표시만 맞춰요 */
+  function paintColorSheet() {
+    var prev = $('#ccPrev');
+    if (prev) prev.setAttribute('style', C.cellColorStyle(S.settings));
+    C.COLOR_KINDS.forEach(function (k) {
+      var cur = colorOf(k);
+      $$('#sheet [data-cc-set="' + k + '"]').forEach(function (b) {
+        var on = !!cur && b.getAttribute('data-hex') === cur;
+        b.classList.toggle('on', on);
+        b.textContent = on ? '✓' : '';
+      });
+      var now = $('.cc-now-' + k);
+      if (now) now.textContent = cur || '기본';
+      var rb = $('#sheet [data-cc-reset="' + k + '"]');
+      if (rb) rb.disabled = !cur;
+    });
+  }
+  function openColorSheet() {
+    openSheet(colorSheetHTML());
+    wireColorSheet();
+  }
+  function wireColorSheet() {
+    var close = $('#shClose');
+    if (close) close.addEventListener('click', closeSheet);
+    $$('#sheet [data-cc-set]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        if (!saveCellColor(b.getAttribute('data-cc-set'), b.getAttribute('data-hex'))) return;
+        paintColorSheet(); render();
+        toast('색을 저장했어요');
+      });
+    });
+    $$('#sheet [data-cc-input]').forEach(function (inp) {
+      inp.addEventListener('input', function () {
+        if (!saveCellColor(inp.getAttribute('data-cc-input'), inp.value)) return;
+        paintColorSheet(); render();
+      });
+      inp.addEventListener('change', function () {
+        if (!saveCellColor(inp.getAttribute('data-cc-input'), inp.value)) return;
+        paintColorSheet(); render();
+        toast('색을 저장했어요');
+      });
+    });
+    $$('#sheet [data-cc-reset]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        if (!resetCellColors(b.getAttribute('data-cc-reset'))) return;
+        openColorSheet(); render();
+        toast('기본 색으로 되돌렸어요');
+      });
+    });
+    var all = $('#ccResetAll');
+    if (all) all.addEventListener('click', function () {
+      if (!resetCellColors()) return;
+      openColorSheet(); render();
+      toast('기본값으로 되돌렸어요');
+    });
+  }
+
   function saveSettings() { store.set('settings', S.settings); markDirty(); }
 
   /* ---------------- 공휴일 지정/해제 ---------------- */
@@ -681,7 +818,8 @@ body.locked .mut{opacity:.45;pointer-events:none}
 
     var html = '';
     html += '<div class="lock-note"' + (ADMIN ? ' hidden' : '') + '>🔒 보기 전용 — 수정은 점장·관리자만 (오른쪽 위 ‘관리자’에서 PIN 입력)</div>';
-    html += '<div class="card" style="overflow:hidden;margin-bottom:10px">';
+    var ccStyle = C.cellColorStyle(S.settings);
+    html += '<div class="card"' + (ccStyle ? ' style="overflow:hidden;margin-bottom:10px;' + ccStyle + '"' : ' style="overflow:hidden;margin-bottom:10px"') + '>';
     html += '<div class="card-h" style="padding-bottom:8px"><h2>직원별 근무표</h2>' +
       '<span class="sub">' + (ADMIN ? '셀을 탭해 근무를 바꿔요' : '탭하면 상세를 볼 수 있어요') + '</span></div>';
     html += '<div class="tblwrap"><table class="rot"><thead><tr><th class="corner">직원</th>';
@@ -707,11 +845,12 @@ body.locked .mut{opacity:.45;pointer-events:none}
     });
     html += '</tbody></table></div>';
     html += '<div class="tbl-foot">' +
-      '<span class="lg"><i style="background:var(--open-bg)"></i>오픈</span>' +
+      '<span class="lg"><i style="background:var(--c-open-bg,var(--open-bg))"></i>오픈</span>' +
       '<span class="lg"><i style="background:var(--line-2)"></i>미들</span>' +
-      '<span class="lg"><i style="background:var(--close-bg)"></i>마감</span>' +
-      '<span class="lg"><i style="border:1px dashed var(--line)"></i>휴무</span>' +
+      '<span class="lg"><i style="background:var(--c-close-bg,var(--close-bg))"></i>마감</span>' +
+      '<span class="lg"><i style="background:var(--c-off-bg,transparent);border:1px dashed var(--c-off-line,var(--line))"></i>휴무</span>' +
       '<span class="lg"><i style="background:var(--vac-bg)"></i>휴가</span>' +
+      '<button class="color-btn" id="btnColors">🎨 색상</button>' +
       '<span style="margin-left:auto;font-weight:700;color:var(--ink-2)">기본 9시간 체류(휴게 1시간) = 8시간 근무 · 마감은 8시간 30분</span>' +
       '</div></div>';
 
@@ -722,6 +861,7 @@ body.locked .mut{opacity:.45;pointer-events:none}
     html += '<div class="daycards" id="dayCards">';
     dates.forEach(function (d) {
       var staff = C.dayStaff(S.emps, S.sched, d);
+      var chk = C.staffCheck(S.emps, S.sched, S.settings, d);
       var sales = S.sales[d];
       var prod = (staff && sales) ? Math.round(sales / staff) : null;
       var cov = C.coverage(S.emps, S.sched, d, C.openAtOf(S.settings, d), C.closeEndOf(S.settings, d));
@@ -731,6 +871,7 @@ body.locked .mut{opacity:.45;pointer-events:none}
         '<div class="dc-h"><b class="' + (dw === 0 ? 'we' : '') + '">' + C.dowName(d) + '</b><span>' + C.monthDay(d) + '</span>' +
         '<button class="hol-btn' + (hol ? ' on' : '') + '" data-hol="' + d + '" title="' + (hol ? '공휴일 해제' : '공휴일로 지정') + '">' + (hol ? esc(hol) : '공휴일') + '</button></div>' +
         '<div class="dc-row"><span>STAFF</span><b>' + staff + '</b></div>' +
+        '<div class="dc-row"><span>목표</span><b class="need-' + d + (chk.short ? ' lack' : '') + '" title="정규 ' + chk.full + '명 / 목표 ' + chk.need + '명">' + chk.need + '</b></div>' +
         '<div class="dc-row"><span>매출</span><input class="sales-in mono' + (ADMIN ? '' : ' mut') + '" data-date="' + d + '" inputmode="numeric"' + (ADMIN ? '' : ' readonly') + ' value="' + comma(sales) + '"></div>' +
         '<div class="dc-row"><span>인당</span><b class="prod-' + d + '">' + (prod == null ? '–' : comma(prod)) + '</b></div>' +
         '<div><span class="dc-badge ' + (cov.gaps.length ? 'warn' : 'ok') + '">' +
@@ -769,6 +910,7 @@ body.locked .mut{opacity:.45;pointer-events:none}
       });
     });
     wireReq('rq', '#v-roster');
+    $('#btnColors').addEventListener('click', openColorSheet);
   }
 
   function cellHTML(e, d) {
@@ -842,10 +984,13 @@ body.locked .mut{opacity:.45;pointer-events:none}
     h += '</div></div>';
 
     h += '<div class="card"><div class="card-h"><h2>배정 인원 · 시간</h2></div><div class="card-b">';
+    var tg = C.staffTargets(s);
     h += '<div class="row2"><label class="field"><span class="lab">평일 정규 인원</span><select class="inp" data-set="weekdayStaff">' +
-      [1, 2, 3, 4, 5].map(function (n) { return '<option value="' + n + '"' + (s.weekdayStaff === n ? ' selected' : '') + '>' + n + '명</option>'; }).join('') + '</select></label>';
-    h += '<label class="field"><span class="lab">주말 정규 인원</span><select class="inp" data-set="weekendStaff">' +
-      [1, 2, 3, 4, 5].map(function (n) { return '<option value="' + n + '"' + (s.weekendStaff === n ? ' selected' : '') + '>' + n + '명</option>'; }).join('') + '</select></label></div>';
+      [1, 2, 3, 4, 5].map(function (n) { return '<option value="' + n + '"' + (tg.weekday === n ? ' selected' : '') + '>' + n + '명</option>'; }).join('') + '</select></label>';
+    h += '<label class="field"><span class="lab">토요일 정규 인원</span><select class="inp" data-set="saturdayStaff">' +
+      [1, 2, 3, 4, 5].map(function (n) { return '<option value="' + n + '"' + (tg.saturday === n ? ' selected' : '') + '>' + n + '명</option>'; }).join('') + '</select></label></div>';
+    h += '<label class="field"><span class="lab">일·공휴일 정규 인원</span><select class="inp" data-set="sunHolidayStaff">' +
+      [1, 2, 3, 4, 5].map(function (n) { return '<option value="' + n + '"' + (tg.sunHoliday === n ? ' selected' : '') + '>' + n + '명</option>'; }).join('') + '</select></label>';
     h += '<div class="row2"><label class="field"><span class="lab">평일 오픈 출근</span><select class="inp" data-set="openerStart">' +
       [5, 6, 7, 8].map(function (n) { return '<option value="' + n + '"' + (s.openerStart === n ? ' selected' : '') + '>' + n + ':00</option>'; }).join('') + '</select></label>' +
       '<label class="field"><span class="lab">주말 오픈 출근</span><select class="inp" data-set="weekendOpenTime">' +
@@ -862,7 +1007,7 @@ body.locked .mut{opacity:.45;pointer-events:none}
       [9, 10, 11, 12].map(function (n) { return '<option value="' + n + '"' + (Number(s.holidayOpenTime) === n ? ' selected' : '') + '>' + n + ':00</option>'; }).join('') + '</select></label>' +
       '<label class="field"><span class="lab">공휴일 마감 퇴근</span><select class="inp" data-set="holidayCloserEnd">' +
       ['16:30', '17:00', '17:30', '18:00'].map(function (t) { return '<option value="' + t + '"' + (s.holidayCloserEnd === t ? ' selected' : '') + '>' + t + '</option>'; }).join('') + '</select></label></div>';
-    h += '<div class="hint">평일 07:00~21:00 · 주말 08:00~17:00 · 공휴일 10:00~17:00 영업이고, 마감 근무는 점포 정리 30분이 붙어요. 주말·공휴일 정규 인원은 위의 주말 정규 인원을 따라요. 6·7시처럼 먼저 나오는 청소 근무는 근무표에서 직접 넣으면 그대로 집계돼요.</div>';
+    h += '<div class="hint">평일 07:00~21:00 · 주말 08:00~17:00 · 공휴일 10:00~17:00 영업이고, 마감 근무는 점포 정리 30분이 붙어요. 정규 인원은 평일·토요일·일·공휴일을 따로 정해요. 6·7시처럼 먼저 나오는 청소 근무는 근무표에서 직접 넣으면 그대로 집계돼요.</div>';
     h += '</div></div>';
 
     /* 직원별 배정 규칙 */
@@ -1243,6 +1388,19 @@ body.locked .mut{opacity:.45;pointer-events:none}
     h += '<div class="kpi"><span>52시간 초과</span><b style="' + (overCnt ? 'color:var(--berry)' : '') + '">' + overCnt + '<small>명</small></b></div>';
     h += '<div class="kpi"><span>바리스타 경고</span><b style="' + (warnDays ? 'color:var(--berry)' : '') + '">' + warnDays + '<small>일</small></b></div>';
     h += '</div>';
+
+    var tg2 = C.staffTargets(S.settings), lacks = [];
+    dates.forEach(function (d) {
+      var chk2 = C.staffCheck(S.emps, S.sched, S.settings, d);
+      if (chk2.short) lacks.push({ d: d, short: chk2.short });
+    });
+    h += '<div class="card"><div class="card-b" style="padding:10px 14px"><div class="hint">목표 인원 · 평일 ' + tg2.weekday +
+      '명 · 토요일 ' + tg2.saturday + '명 · 일·공휴일 ' + tg2.sunHoliday + '명' +
+      (lacks.length
+        ? ' · <b style="color:var(--berry)">인원 부족 ' + lacks.length + '일</b> (' +
+          lacks.slice(0, 4).map(function (x) { return C.monthDay(x.d) + ' ' + C.dowName(x.d) + ' ' + x.short + '명'; }).join(', ') +
+          (lacks.length > 4 ? ' 외' : '') + ')'
+        : ' · 모든 날 목표 인원 충족') + '</div></div></div>';
 
     h += '<div class="card"><div class="card-h"><h2>' + scopeTxt + ' 직원별 합계</h2><span class="sub">' + S.emps.length + '명</span></div><div class="card-b">';
     stats.forEach(function (st, i) {
@@ -1843,6 +2001,10 @@ body.locked .mut{opacity:.45;pointer-events:none}
     setSyncUrl: function (u) { setSyncUrl(u); },
     syncUrl: function () { return SYNC.url; },
     setSetting: function (k, v) { return setSetting(k, v); },
+    setCellColor: function (k, hex) { return saveCellColor(k, hex); },
+    resetCellColors: function (k) { return resetCellColors(k); },
+    cellColorStyle: function () { return C.cellColorStyle(S.settings); },
+    staffNeed: function (d) { return C.staffNeedFor(S.settings, d); },
     toggleHoliday: function (d) { return toggleHoliday(d); },
     isHoliday: function (d) { return C.isHoliday(d, S.settings); },
     holidayLabel: function (d) { return C.holidayLabel(d, S.settings); },

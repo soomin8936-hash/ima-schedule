@@ -455,6 +455,136 @@
     return o;
   }
 
+  /* ---------------- 셀 색상 (오픈·마감·휴무) ---------------- */
+  /* 사용자가 배경색만 고르면 글자색은 명암에 맞춰 자동으로 정해요. */
+  var COLOR_PRESETS = {
+    open:  ['#F7E7CB', '#FBE7C6', '#F9DFD2', '#E9F0DA', '#DEE8F6', '#EFE4F5'],
+    close: ['#3A261B', '#4A3020', '#23324A', '#2B3A2C', '#3B2A45', '#4A2B2B'],
+    off:   ['#EFE7DB', '#F6E1DA', '#FBEFC9', '#E4EDDD', '#DCEAF7', '#EAE2F8']
+  };
+  var COLOR_KINDS = ['open', 'close', 'off'];
+
+  function hexOf(v) {
+    var s = String(v == null ? '' : v).trim();
+    if (/^#[0-9a-f]{6}$/i.test(s)) return s.toUpperCase();
+    if (/^#[0-9a-f]{3}$/i.test(s)) {
+      return ('#' + s.charAt(1) + s.charAt(1) + s.charAt(2) + s.charAt(2) + s.charAt(3) + s.charAt(3)).toUpperCase();
+    }
+    return '';
+  }
+  function rgbOf(hex) {
+    var h = hexOf(hex);
+    if (!h) return null;
+    return { r: parseInt(h.slice(1, 3), 16), g: parseInt(h.slice(3, 5), 16), b: parseInt(h.slice(5, 7), 16) };
+  }
+  function rgbToHsl(rgb) {
+    var r = rgb.r / 255, g = rgb.g / 255, b = rgb.b / 255;
+    var mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn, h = 0;
+    if (d) {
+      if (mx === r) h = ((g - b) / d) % 6;
+      else if (mx === g) h = (b - r) / d + 2;
+      else h = (r - g) / d + 4;
+      h /= 6;
+      if (h < 0) h += 1;
+    }
+    var l = (mx + mn) / 2;
+    var sat = d ? d / (1 - Math.abs(2 * l - 1)) : 0;
+    return { h: h, s: sat, l: l };
+  }
+  function hslToHex(h, sat, l) {
+    sat = Math.max(0, Math.min(1, sat));
+    l = Math.max(0, Math.min(1, l));
+    var c = (1 - Math.abs(2 * l - 1)) * sat;
+    var x = c * (1 - Math.abs(((h * 6) % 2) - 1));
+    var m = l - c / 2, r = 0, g = 0, b = 0;
+    var i = Math.floor(h * 6) % 6;
+    if (i === 0) { r = c; g = x; }
+    else if (i === 1) { r = x; g = c; }
+    else if (i === 2) { g = c; b = x; }
+    else if (i === 3) { g = x; b = c; }
+    else if (i === 4) { r = x; b = c; }
+    else { r = c; b = x; }
+    function q(v) {
+      var n = Math.round((v + m) * 255);
+      return pad(Math.max(0, Math.min(255, n)).toString(16).toUpperCase());
+    }
+    return '#' + q(r) + q(g) + q(b);
+  }
+  /* 상대 휘도 (WCAG) */
+  function relLum(rgb) {
+    function ch(v) { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }
+    return 0.2126 * ch(rgb.r) + 0.7152 * ch(rgb.g) + 0.0722 * ch(rgb.b);
+  }
+  /* 배경색에 어울리면서 읽히는 글자색 — 밝은 배경엔 같은 계열 진한 색, 어두운 배경엔 같은 계열 밝은 색 */
+  function autoFg(hex) {
+    var rgb = rgbOf(hex);
+    if (!rgb) return '';
+    var hsl = rgbToHsl(rgb);
+    if (relLum(rgb) > 0.42) return hslToHex(hsl.h, Math.min(hsl.s, 0.7), 0.24);
+    return hslToHex(hsl.h, Math.min(hsl.s, 0.42), 0.95);
+  }
+  function mixHex(a, b, t) {
+    var x = rgbOf(a), y = rgbOf(b);
+    if (!x || !y) return hexOf(a) || hexOf(b);
+    t = t == null ? 0.5 : Math.max(0, Math.min(1, t));
+    function f(p, q) { return pad(Math.round(p + (q - p) * t).toString(16).toUpperCase()); }
+    return '#' + f(x.r, y.r) + f(x.g, y.g) + f(x.b, y.b);
+  }
+  /* settings.cellColors = { open:'#..', close:'#..', off:'#..' } → 실제로 칠할 색 */
+  function cellColorsOf(settings) {
+    var cc = (settings && settings.cellColors) || {};
+    var out = {};
+    COLOR_KINDS.forEach(function (k) {
+      var bg = hexOf(cc[k]);
+      if (!bg) { out[k] = null; return; }
+      var fg = autoFg(bg);
+      out[k] = { bg: bg, fg: fg, line: mixHex(bg, fg, 0.45) };
+    });
+    return out;
+  }
+  /* 근무표 카드에 붙일 CSS 변수 문자열 (고른 색이 없으면 '') */
+  function cellColorStyle(settings) {
+    var cc = cellColorsOf(settings), out = [];
+    COLOR_KINDS.forEach(function (k) {
+      if (!cc[k]) return;
+      out.push('--c-' + k + '-bg:' + cc[k].bg);
+      out.push('--c-' + k + '-fg:' + cc[k].fg);
+      if (k === 'off') out.push('--c-off-line:' + cc[k].line);
+    });
+    return out.join(';');
+  }
+
+  /* ---------------- 목표 정규 인원 (평일 / 토요일 / 일·공휴일) ---------------- */
+  /* 예전 weekendStaff 하나만 있던 설정도 그 값을 이어받아요. */
+  function staffTargets(settings) {
+    var s = settings || {};
+    var legacy = s.weekendStaff == null ? 3 : s.weekendStaff;
+    return {
+      weekday: s.weekdayStaff == null ? 3 : s.weekdayStaff,
+      saturday: s.saturdayStaff == null ? legacy : s.saturdayStaff,
+      sunHoliday: s.sunHolidayStaff == null ? legacy : s.sunHolidayStaff
+    };
+  }
+  function staffNeedFor(settings, dateStr) {
+    var t = staffTargets(settings);
+    var d = String(dateStr == null ? '' : dateStr);
+    if (!d) return t.weekday;
+    if (isHoliday(d, settings)) return t.sunHoliday;   /* 공휴일은 요일과 상관없이 일·공휴일 인원 */
+    var dw = dowOf(d);
+    if (dw === 6) return t.saturday;
+    if (dw === 0) return t.sunHoliday;
+    return t.weekday;
+  }
+  /* 그날 정규 인원(1인분 이상) 충족 여부 */
+  function staffCheck(employees, sched, settings, date) {
+    var need = staffNeedFor(settings, date), full = 0;
+    (employees || []).forEach(function (e) {
+      var sh = parseShift((sched[e.id] || {})[date]);
+      if (sh && sh.type === 'work' && (e.portion || 1) >= 1) full++;
+    });
+    return { need: need, full: full, short: Math.max(0, need - full) };
+  }
+
   function autoAssign(ctx) {
     var employees = ctx.employees || [];
     var dates = ctx.dates || [];
@@ -468,8 +598,7 @@
     var midH = s.midStart == null ? 10 : s.midStart;
     var closeStart = toMin(s.closerStart || '12:00');
     var closeEnd = toMin(s.closerEnd || '21:30');
-    var weekdayNeed = s.weekdayStaff || 3;
-    var weekendNeed = s.weekendStaff || 3;
+    /* 평일 / 토요일 / 일·공휴일 목표 인원을 따로 봐요 */
     var noClopen = s.noClopen !== false;
     /* 같은 시간대 최소 2일 연속 — 스위치가 꺼지면 연속성 우선순위·보정을 모두 건너뜀 */
     var keepStreak = s.keepShiftStreak !== false;
@@ -643,7 +772,7 @@
     /* 3) 정규 인력 배정 */
     dates.forEach(function (d, dayIdx) {
       var prevD = dayIdx > 0 ? dates[dayIdx - 1] : null;
-      var need = isOffDaySchedule(d, s) ? weekendNeed : weekdayNeed;
+      var need = staffNeedFor(s, d);
       var staffed = employees.filter(function (e) {
         var sh = parseShift(out[e.id][d]);
         return sh && sh.type === 'work' && (e.portion || 1) >= 1;
@@ -1373,6 +1502,7 @@
       weekendCloserEnd: '17:30',
       weekdayStaff: 3, weekendStaff: 3,
       maxWeekly: 52, enforce52: true, noClopen: true, baristaCover: true, fixedReflect: true,
+      cellColors: {},
       keepShiftStreak: true, avoidSingleWorkDay: true,
       payStartDay: 16,
       mode: 'week', anchor: '2026-12-07'
@@ -1413,6 +1543,9 @@
     ruleMatches: ruleMatches, ruleTargetLabel: ruleTargetLabel, ruleLabel: ruleLabel,
     RULE_DAYS: RULE_DAYS, RULE_SLOTS: RULE_SLOTS, RULE_STRENGTH: RULE_STRENGTH,
     build52: build52, buildSPC: buildSPC,
+    COLOR_PRESETS: COLOR_PRESETS, COLOR_KINDS: COLOR_KINDS,
+    hexOf: hexOf, autoFg: autoFg, mixHex: mixHex, cellColorsOf: cellColorsOf, cellColorStyle: cellColorStyle,
+    staffTargets: staffTargets, staffNeedFor: staffNeedFor, staffCheck: staffCheck,
     defaultEmployees: defaultEmployees, defaultSettings: defaultSettings,
     defaultSchedule: defaultSchedule, defaultSales: defaultSales
   };
